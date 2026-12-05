@@ -50,7 +50,7 @@ flowchart TB
         C -->|No| B
         C -->|Yes| CU["Target unit idle<br/>and eligible?"]
         CU -->|No| B
-        CU -->|Yes| D["Resolve referenced outputs<br/>and dispatch task"]
+        CU -->|Yes| D["Dispatch task with addresses<br/>of referenced producers"]
         D --> A
 
         A -->|No| Q["Active tasks remain?"]

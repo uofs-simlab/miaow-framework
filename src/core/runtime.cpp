@@ -243,19 +243,23 @@ TaskId Job::add_task(Task task) {
             throw std::invalid_argument(
                 "task output reference must name an explicit dependency and argument");
         }
+        if (units_[tasks_[producer].unit_id_].state_ != UnitState::accepting_tasks) {
+            throw std::invalid_argument(
+                "task output reference names a closed producer unit");
+        }
         if (task_data_released_[producer]) {
             throw std::invalid_argument("task output reference names released data");
         }
     }
     const TaskId task_id = static_cast<TaskId>(tasks_.size());
     tasks_.push_back(std::move(task));
-    task_results_.emplace_back();
+    task_records_.emplace_back();
     task_data_released_.push_back(false);
     task_timings_.emplace_back();
 
     // Include accepted inputs before controller-added tasks are prepared for dispatch
     for (const auto& reference : tasks_.back().output_references_) {
-        ++queued_output_references_[reference.second];
+        ++unfinished_output_references_[reference.second];
     }
     return task_id;
 }
@@ -264,15 +268,31 @@ const Task& Job::task(TaskId task_id) const {
     return tasks_.at(task_id);
 }
 
-const std::optional<TaskResult>& Job::result(TaskId task_id) const {
-    return task_results_.at(task_id);
+const std::optional<TaskRecord>& Job::record(TaskId task_id) const {
+    return task_records_.at(task_id);
+}
+
+void Job::request_output(TaskId task_id) {
+    Task& task = tasks_.at(task_id);
+    if (task_timings_[task_id].dispatch_offset_ns_ >= 0 || task_records_[task_id]) {
+        throw std::logic_error("request_output must precede dispatch");
+    }
+    task.deliver_output_to_job_ = true;
+}
+
+const caf::config_value& Job::output(TaskId task_id) const {
+    static const caf::config_value empty;
+    // Check the ID separately because a valid task can have no collected output.
+    (void)tasks_.at(task_id);
+    const auto found = collected_outputs_.find(task_id);
+    return found == collected_outputs_.end() ? empty : found->second;
 }
 
 void Job::release_task_data(TaskId task_id) {
     if (!self_) {
         throw std::logic_error("Job::release_task_data requires a running controller hook");
     }
-    std::optional<TaskResult>& result = task_results_.at(task_id);
+    std::optional<TaskRecord>& result = task_records_.at(task_id);
     if (!result) {
         throw std::logic_error("task data can only be released after completion");
     }
@@ -282,12 +302,15 @@ void Job::release_task_data(TaskId task_id) {
     std::vector<caf::config_value>{}.swap(task.args_);
     std::vector<TaskId>{}.swap(task.dependencies_);
     task.output_references_.clear();
-    result->output_ = caf::config_value{};
+    collected_outputs_.erase(task_id);
     task_data_released_[task_id] = true;
 
-    // Only queued output consumers can be invalidated by releasing this payload
-    if (queued_output_references_.contains(task_id)) {
+    // Queued consumers fail on the next scheduling pass. Dispatched consumers may
+    // still be fetching, so their producer must keep its snapshot until they finish.
+    if (unfinished_output_references_.contains(task_id)) {
         needs_dependency_failure_check_ = true;
+    } else {
+        release_producer_output(task_id);
     }
 }
 

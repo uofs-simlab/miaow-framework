@@ -19,12 +19,8 @@ int main(int argc, char* argv[]) {
         }
         miaow::RuntimeOptions options;
         const nlohmann::json config = read_example_config(argc, argv, options);
-        std::vector<std::array<miaow::TaskId, 2>> temperature_queries;
-        std::array<miaow::TaskId, 2> time_queries{};
         miaow::TaskExecutorRegistry registry;
-        miaow::Job job =
-            miaow::examples::model_coupling::make_job(registry, config, temperature_queries,
-                                                      time_queries);
+        miaow::Job job = miaow::examples::model_coupling::make_job(registry, config);
         miaow::Runtime runtime(registry, options);
 
         miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
@@ -38,18 +34,20 @@ int main(int argc, char* argv[]) {
         // Display recorded centre temperatures and final model clocks
         std::cout << "\nCentre temperatures (K) and final times (seconds):\n"
                   << std::setprecision(10);
-        for (const std::array<miaow::TaskId, 2>& queries : temperature_queries) {
-            for (std::size_t index = 0; index < queries.size(); ++index) {
-                const auto& field = caf::get<caf::config_value::list>(
-                    record.task_results_[queries[index]]->output_);
-                std::cout << "  " << miaow::examples::model_coupling::unit_labels[index]
-                          << ": " << caf::get<double>(field[12]) << " K\n";
-            }
+        const auto& outputs = caf::get<caf::config_value::dictionary>(record.output_);
+        const auto& source =
+            caf::get<caf::config_value::list>(outputs, "source_temperatures");
+        const auto& receiver =
+            caf::get<caf::config_value::list>(outputs, "receiver_temperatures");
+        for (std::size_t step = 0; step < source.size(); ++step) {
+            const auto& source_field = caf::get<caf::config_value::list>(source[step]);
+            const auto& receiver_field = caf::get<caf::config_value::list>(receiver[step]);
+            std::cout << "  source: " << caf::get<double>(source_field[12]) << " K\n"
+                      << "  receiver: " << caf::get<double>(receiver_field[12]) << " K\n";
         }
-        for (std::size_t index = 0; index < time_queries.size(); ++index) {
-            const miaow::TaskResult& result = *record.task_results_[time_queries[index]];
-            std::cout << "  " << miaow::examples::model_coupling::unit_labels[index] << ": "
-                      << caf::get<double>(result.output_) << " s\n";
+        for (const std::string model : miaow::examples::model_coupling::unit_labels) {
+            std::cout << "  " << model << ": " << caf::get<double>(outputs, model + "_time")
+                      << " s\n";
         }
         return 0;
     } catch (const std::exception& exception) {

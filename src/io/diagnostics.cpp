@@ -46,12 +46,12 @@ void print_job_summary(const JobRecord& job_record) {
     output << "job_id: " << job_record.job_id_ << "\n";
     output << std::fixed << std::setprecision(6);
     output << "tasks:\n";
-    for (std::size_t index = 0; index < job_record.task_results_.size(); ++index) {
-        if (!job_record.task_results_[index]) {
+    for (std::size_t index = 0; index < job_record.task_records_.size(); ++index) {
+        if (!job_record.task_records_[index]) {
             output << "  [task_" << index << "] result unavailable\n";
             continue;
         }
-        const TaskResult& result = *job_record.task_results_[index];
+        const TaskRecord& result = *job_record.task_records_[index];
         // Missing timings use -1 offsets and display as zero duration; only available
         // timings contribute to the summed task duration used for concurrency.
         const TaskTiming timing = index < job_record.task_timings_.size()
@@ -76,7 +76,7 @@ void print_job_summary(const JobRecord& job_record) {
 }
 
 bool all_tasks_succeeded(const JobRecord& job_record) {
-    for (const std::optional<TaskResult>& result : job_record.task_results_) {
+    for (const std::optional<TaskRecord>& result : job_record.task_records_) {
         if (!result || result->status_ != TaskStatus::succeeded) {
             return false;
         }

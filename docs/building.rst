@@ -89,7 +89,7 @@ On GitHub, click **Actions**, select the **CI** workflow, and open the run for y
 
 The instrumented job collects separate AddressSanitizer and LeakSanitizer reports from test processes and subprocess workers. An AddressSanitizer error or leak report fails the job even if CTest passes. When the job fails, any reports are available in the ``sanitizer-reports`` artifact.
 
-CTest runs Boost.Test checkers using the example and driver job builders and workflow controllers. Numerical assertions inspect ``JobRecord``; report assertions inspect ``job_<job_id>.json``. JSON cases in ``tests/cases`` define inputs, expected failures, and runtime options. The workflow checker observes controller finalization and returned output, then applies the shared job-record checks to child jobs captured from completion callbacks.
+CTest runs Boost.Test checkers using the example and driver job builders and workflow controllers. Numerical assertions inspect values returned by the controller in ``JobRecord::output_`` or values captured by ``TaskOutputObserver`` from ``job.output(task_id)`` during finalization. Report assertions inspect ``job_<job_id>.json``. JSON cases in ``tests/cases`` define inputs, expected failures, and runtime options. The workflow checker observes controller finalization and returned output, then applies the shared job-record checks to child jobs captured from completion callbacks.
 
 Tests cover BMI execution, unit removal and replacement, and callback delivery. Lifecycle coverage includes both callback policies and execution with one or two workers.
 
@@ -452,7 +452,7 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
      - `simulation_unit_lifecycle.hpp`_
 
        Sends one task's output to two consumers and schedules its release with ``release_after()``.
-     - Both consumers receive the original value, and the last consumer's completion callback can still read it. The final record retains the producer's success status with its output cleared.
+     - Both consumers receive the original value. The controller reads it in the last consumer's completion callback and returns it in ``JobRecord::output_``. At finalization, ``job.output(producer)`` is null and the producer's ``TaskRecord`` retains its success status.
    * - `miaow_subprocess_launch_failure`_
      - `simulation_unit_lifecycle.hpp`_
 

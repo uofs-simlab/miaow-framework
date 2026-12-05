@@ -38,6 +38,9 @@ Task and job data
 .. doxygenstruct:: miaow::Task
    :members:
 
+.. doxygenstruct:: miaow::TaskRecord
+   :members:
+
 .. doxygenstruct:: miaow::TaskResult
    :members:
 

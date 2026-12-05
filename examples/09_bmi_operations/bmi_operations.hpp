@@ -37,14 +37,14 @@ class HeatStepController final : public miaow::JobController {
             return;
         }
         const miaow::TaskId task_id = completed_task_ids.back();
-        const miaow::TaskResult& result = *job.result(task_id);
+        const miaow::TaskRecord& result = *job.record(task_id);
         if (result.status_ != miaow::TaskStatus::succeeded) {
             return;
         }
 
         // Retain the sampled model times as the controller's scientific output
         if (job.task(task_id).operation_ == "get_current_time") {
-            times_.push_back(result.output_);
+            times_.push_back(job.output(task_id));
         }
 
         // Each completion enables exactly one dependent operation
@@ -52,7 +52,11 @@ class HeatStepController final : public miaow::JobController {
                                         "get_current_time", "update",
                                         "get_current_time", "finalize"};
         if (next_operation_ < operations.size()) {
-            job.add_task(unit_, operations[next_operation_++]);
+            const std::string operation = operations[next_operation_++];
+            const miaow::TaskId next = job.add_task(unit_, operation);
+            if (operation == "get_current_time") {
+                job.request_output(next);
+            }
         }
     }
 

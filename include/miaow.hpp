@@ -110,8 +110,11 @@ struct Task {
     std::vector<TaskId> dependencies_;
 
     /// Map from indices in args_ (0 = first argument) to producer task IDs
-    /// Before dispatch, the parent job replaces args_[index] with that producer's output
+    /// The consuming unit obtains these values from their producers before execution.
     std::map<std::size_t, TaskId> output_references_;
+
+    /// Send the task output to the job before its completion callback runs.
+    bool deliver_output_to_job_{false};
 
     /// Optional application-supplied artifact directory; MIAOW does not create it
     std::string task_output_dir_;
@@ -190,51 +193,40 @@ inline std::string task_status_to_string(TaskStatus status) {
     return "failed";
 }
 
-/**
- * @brief Result returned by one task execution.
- *
- * `output_` stores optional output data as a scalar, list, dictionary, or
- * recursively nested combination. Large or independently consumable files remain
- * artifacts referenced by `artifact_paths_`.
- */
-struct TaskResult {
-    /// Construct an empty failed task result
-    TaskResult() = default;
-
-    /**
-     * @brief Construct a `TaskResult` from status, message, and artifact paths.
-     * @param status Terminal status for this task execution.
-     * @param message Human-readable completion or failure detail.
-     * @param artifact_paths Application-defined paths to task artifacts.
-     */
-    TaskResult(TaskStatus status, std::string message,
-               std::vector<std::string> artifact_paths = {})
-        : status_{status}, message_{std::move(message)}, artifact_paths_{
-                                                             std::move(artifact_paths)} {}
-
-    /**
-     * @brief Construct a `TaskResult` from status, message, output, and artifacts.
-     * @param status Terminal status for this task execution.
-     * @param message Human-readable completion or failure detail.
-     * @param output Structured output for controllers and callers.
-     * @param artifact_paths Application-defined paths to task artifacts.
-     */
-    TaskResult(TaskStatus status, std::string message, caf::config_value output,
-               std::vector<std::string> artifact_paths = {})
-        : status_{status}, message_{std::move(message)}, output_{std::move(output)},
-          artifact_paths_{std::move(artifact_paths)} {}
-
-    /// Task-executor status for this task execution
+/// Completion information retained for a task in JobRecord::task_records_.
+struct TaskRecord {
+    /// Whether the task succeeded or failed.
     TaskStatus status_{TaskStatus::failed};
 
-    /// Message interpreted by `status_` as output or failure detail
+    /// Human-readable description of completion or the reason for failure.
     std::string message_;
 
-    /// Structured output available to the JobController and runtime caller
+    /// Application-defined paths to files produced by the task.
+    std::vector<std::string> artifact_paths_;
+};
+
+/// An executor returns its completion record and the value produced by this operation.
+struct TaskResult {
+    /// Status, message, and artifact paths reported to the job.
+    TaskRecord record_;
+
+    /// Value a dependent task can use through output_of(). A controller can read it
+    /// with Job::output() if it called Job::request_output() before dispatch.
     caf::config_value output_;
 
-    /// Application-defined paths to task artifacts
-    std::vector<std::string> artifact_paths_;
+    /// Construct a failed result with an empty message and null output.
+    TaskResult() = default;
+
+    /// Report completion with a null output and optional paths to task artifacts.
+    TaskResult(TaskStatus status, std::string message,
+               std::vector<std::string> artifact_paths = {})
+        : record_{status, std::move(message), std::move(artifact_paths)} {}
+
+    /// Report completion with a structured output and optional paths to task artifacts.
+    TaskResult(TaskStatus status, std::string message, caf::config_value output,
+               std::vector<std::string> artifact_paths = {})
+        : record_{status, std::move(message), std::move(artifact_paths)},
+          output_(std::move(output)) {}
 };
 
 /**
@@ -329,7 +321,7 @@ class JobController {
      * The default policy fails the job on unit loss and permits reported task failures.
      * Unit loss also fails accepted tasks targeting that unit. Batch policy waits for
      * the current batch before reporting unit failures. Units are never rebuilt implicitly.
-     * Look up definitions and results through Job::task() and Job::result().
+     * Look up definitions and results through Job::task() and Job::record().
      * Synthetic job-timeout results remain only in the final JobRecord.
      */
     virtual void callback(Job& job, std::span<const TaskId> completed_task_ids,
@@ -378,12 +370,12 @@ struct JobRecord {
     /**
      * @brief Construct a final `JobRecord` from indexed results, timings, and runtime.
      * @param job_id `JobId` assigned to this submitted job.
-     * @param task_results Terminal results indexed by task ID.
+     * @param task_records Terminal results indexed by task ID.
      * @param task_timings Event offsets indexed by task ID.
      * @param run_time Job duration through controller finalization, excluding export.
      * @param output Structured output returned by the job controller.
      */
-    JobRecord(JobId job_id, std::vector<std::optional<TaskResult>> task_results = {},
+    JobRecord(JobId job_id, std::vector<std::optional<TaskRecord>> task_records = {},
               std::vector<TaskTiming> task_timings = {},
               std::chrono::duration<double> run_time = {}, caf::config_value output = {});
 
@@ -391,7 +383,7 @@ struct JobRecord {
     JobId job_id_{0};
 
     /// Terminal results indexed by task ID; every accepted task has a result
-    std::vector<std::optional<TaskResult>> task_results_;
+    std::vector<std::optional<TaskRecord>> task_records_;
 
     /// Event offsets indexed by task ID
     std::vector<TaskTiming> task_timings_;
@@ -543,7 +535,7 @@ class TaskExecutorRegistry {
     bool has_subprocess_executor() const;
 
   private:
-    // Query subprocess execution so the job actor can select timeout ownership
+    // SubprocessState enforces its own deadline on requests to the child.
     bool is_subprocess(TaskExecutorId task_executor_id) const;
 
     // Create an executor with actor-owned lifecycle state for subprocess execution
@@ -611,8 +603,8 @@ struct RuntimeOptions {
     /// An empty value uses CAF's default.
     std::optional<std::string> caf_scheduler_policy_;
 
-    /// Timeout for one task response; expiry makes the unit unavailable. Subprocess tasks
-    /// are terminated; in-process calls retain capacity until execute() returns.
+    /// Task response timeout after referenced inputs are ready. Expiry makes the unit
+    /// unavailable. In-process calls retain capacity until execute() returns.
     std::chrono::milliseconds task_request_timeout_;
 
     /// Job timeout; expiry marks unfinished tasks as failed and requests unit shutdown.
@@ -739,6 +731,20 @@ class SimulationUnit {
     std::unique_ptr<core::SubprocessState> subprocess_state_;
     TaskExecutorId task_executor_id_;
     std::unique_ptr<TaskExecutor> task_executor_;
+    caf::event_based_actor* self_;
+    std::chrono::milliseconds task_request_timeout_;
+    caf::disposable native_task_timeout_;
+    // Store an owned snapshot for each completed task. A later call on the same
+    // model may overwrite model memory while consumers still need the earlier value.
+    std::unordered_map<TaskId, caf::config_value> task_outputs_;
+
+    // Resolve each referenced argument before asking the retained executor to run.
+    void fetch_inputs(TaskId task_id, Task task,
+                      std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
+                      bool deliver_output_to_job,
+                      caf::typed_response_promise<TaskResult> reply);
+    void execute_task(TaskId task_id, Task task, bool deliver_output_to_job,
+                      caf::typed_response_promise<TaskResult> reply);
 };
 
 /**
@@ -777,8 +783,9 @@ class Job {
     /// or duplicates a label of a unit accepting work.
     SimulationUnitId add_unit(std::string feature_id, TaskExecutorId executor_id);
 
-    /// Request removal during a controller hook; accepted tasks finish before shutdown
-    /// New tasks are rejected immediately; repeated removal is harmless
+    /// From a controller method on a running job, close the unit to new tasks and new
+    /// references to its outputs. Destroy it after its accepted tasks and their
+    /// accepted output consumers have finished or failed.
     void remove_unit(SimulationUnitId unit_id);
 
     /// Append a task before submission or during a controller hook
@@ -792,32 +799,23 @@ class Job {
     /// Borrow a task definition; additions may invalidate this reference
     const Task& task(TaskId task_id) const;
 
-    /// Borrow an indexed result; empty for unfinished tasks
-    /// Additions may invalidate this reference; do not retain it across hooks
-    const std::optional<TaskResult>& result(TaskId task_id) const;
+    /// Borrow the completion record. An empty optional means the task is unfinished.
+    /// Adding tasks may invalidate this reference.
+    const std::optional<TaskRecord>& record(TaskId task_id) const;
 
-    /// Clear a completed task's payload while retaining its task and result entries.
-    /// Call from a controller hook after the data's final use; repeated release is
-    /// harmless.
-    ///
-    /// Cleared fields for task_id:
-    /// - Task::args_: destroy arguments and release the vector's allocated storage.
-    /// - Task::dependencies_: remove prerequisite IDs and release allocated storage.
-    /// - Task::output_references_: erase all argument-position / producer-ID map entries.
-    /// - TaskResult::output_: destroy the stored value and replace it with null.
-    ///
-    /// Retained fields:
-    /// - Task::unit_id_, Task::operation_, and Task::task_output_dir_.
-    /// - TaskResult::status_, TaskResult::message_, and TaskResult::artifact_paths_.
-    /// - TaskTiming::dispatch_offset_ns_ and TaskTiming::completion_offset_ns_.
-    /// The task ID remains the same vector index; no task, result, or timing slot is
-    /// erased.
-    ///
-    /// Released output is null in result() and the final JobRecord. New output references
-    /// are rejected; queued consumers that still need the output fail without dispatch.
-    /// Completion-only dependencies remain valid. Borrowed payload references are
-    /// invalidated.
-    /// @throws std::logic_error if called outside a running job or before task completion.
+    /// Request the output before dispatch so it is available in the completion callback.
+    void request_output(TaskId task_id);
+
+    /// Borrow a collected output until release. An unfinished, uncollected, released,
+    /// or explicitly null output reads as null. An invalid task ID throws.
+    const caf::config_value& output(TaskId task_id) const;
+
+    /// During a controller method, release a completed task's arguments, dependencies,
+    /// output references, and collected value. Repeated release is harmless.
+    /// Queued tasks that require the released output fail. Already dispatched consumers
+    /// retain access to the producer's value until they finish fetching and executing.
+    /// New references to the output are rejected. Completion-only dependencies remain
+    /// valid because the record, timing, and task identity survive release.
     void release_task_data(TaskId task_id);
 
     /// Release producer data after it and every listed consumer have succeeded or failed.
@@ -867,7 +865,7 @@ class Job {
     void fail_unit(std::size_t unit_index, std::string reason);
     void unit_terminated(std::size_t unit_index, const caf::error& reason);
     void record_task(std::size_t task_index, TaskResult task_result);
-    void remove_queued_output_references(std::size_t task_index);
+    void release_producer_output(TaskId producer);
     bool record_dependency_failure(std::size_t task_index);
     void process_deferred_releases();
     void complete_task(std::size_t unit_index, std::size_t task_index,
@@ -922,14 +920,17 @@ class Job {
     std::vector<Task> tasks_;
 
     // Terminal results indexed by task ID; empty entries represent unfinished tasks
-    std::vector<std::optional<TaskResult>> task_results_;
+    std::vector<std::optional<TaskRecord>> task_records_;
+
+    // Only explicitly requested outputs travel back to the job.
+    std::unordered_map<TaskId, caf::config_value> collected_outputs_;
 
     // Parent-only release flags distinguish discarded outputs from legitimate null values
     std::vector<bool> task_data_released_;
 
-    // Count output-reference arguments in accepted, undispatched tasks. Producers
-    // without queued references have no entry; completion-only dependencies do not count.
-    std::unordered_map<TaskId, std::size_t> queued_output_references_;
+    // Each accepted argument referring to a producer keeps that output available until
+    // its consumer is terminal. Completion-only dependencies never need the value.
+    std::unordered_map<TaskId, std::size_t> unfinished_output_references_;
 
     // Producer and final consumer IDs awaiting terminal results and callback delivery
     std::vector<std::pair<TaskId, std::vector<TaskId>>> deferred_releases_;
@@ -1031,7 +1032,8 @@ class Workflow {
  * @return true when all fields were inspected successfully.
  */
 template <class Inspector> bool inspect(Inspector& inspector, Task& task) {
-    // Defines how CAF serializes/deserializes `Task` for actor messaging
+    // A subprocess receives the executor arguments. The parent unit handles output
+    // collection and producer requests using the separate dispatch message fields.
     return inspector.object(task).fields(
         inspector.field("operation", task.operation_).fallback(std::string{}),
         inspector.field("unit_id", task.unit_id_), inspector.field("args", task.args_),
@@ -1056,6 +1058,14 @@ template <class Inspector> bool inspect(Inspector& inspector, TaskStatus& task_s
     return true;
 }
 
+/// Completion metadata is serialized independently of any collected model values.
+template <class Inspector> bool inspect(Inspector& inspector, TaskRecord& record) {
+    return inspector.object(record).fields(inspector.field("status", record.status_),
+                                           inspector.field("message", record.message_),
+                                           inspector.field("artifact_paths",
+                                                           record.artifact_paths_));
+}
+
 /**
  * @brief Serialize or deserialize a `TaskResult` for CAF actor messaging.
  * @tparam Inspector CAF inspector type.
@@ -1067,10 +1077,10 @@ template <class Inspector> bool inspect(Inspector& inspector, TaskResult& task_r
     // Defines how CAF serializes/deserializes `TaskResult` for actor messaging
     return inspector.object(task_result)
         .fields(
-            inspector.field("status", task_result.status_),
-            inspector.field("message", task_result.message_),
+            inspector.field("status", task_result.record_.status_),
+            inspector.field("message", task_result.record_.message_),
             inspector.field("output", task_result.output_).fallback(caf::config_value{}),
-            inspector.field("artifact_paths", task_result.artifact_paths_));
+            inspector.field("artifact_paths", task_result.record_.artifact_paths_));
 }
 
 /**
@@ -1101,7 +1111,7 @@ template <class Inspector> bool inspect(Inspector& inspector, JobRecord& job_rec
             inspector.field("job_id", job_record.job_id_),
             inspector.field("miaow_version", job_record.miaow_version_)
                 .fallback(std::string{}),
-            inspector.field("task_results", job_record.task_results_),
+            inspector.field("task_records", job_record.task_records_),
             inspector.field("task_timings", job_record.task_timings_),
             inspector.field("run_time", job_record.run_time_),
             inspector.field("output", job_record.output_).fallback(caf::config_value{}));
@@ -1213,7 +1223,7 @@ CAF_ADD_TYPE_ID(miaow_module, (miaow::Task))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::TaskResult))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::TaskTiming))
 CAF_ADD_TYPE_ID(miaow_module, (std::vector<miaow::TaskTiming>))
-CAF_ADD_TYPE_ID(miaow_module, (std::vector<std::optional<miaow::TaskResult>>))
+CAF_ADD_TYPE_ID(miaow_module, (std::vector<std::optional<miaow::TaskRecord>>))
 CAF_ADD_TYPE_ID(miaow_module, (std::vector<miaow::Task>))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::JobRecord))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::WorkflowRecord))

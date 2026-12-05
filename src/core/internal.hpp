@@ -67,6 +67,13 @@ CAF_ADD_ATOM(miaow_internal_module, miaow::core, grant_worker_slot_atom, "grants
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, return_worker_slot_atom, "retslot")
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::core::WorkflowSubmission>))
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, submit_child_atom, "subchild")
+// Unit-local execution and producer-owned task outputs.
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, execute_task_atom, "execute")
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, fetch_output_atom, "fetchout")
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, release_output_atom, "releaseout")
+CAF_ADD_TYPE_ID(miaow_internal_module,
+                (std::vector<std::tuple<std::size_t, miaow::TaskId, caf::actor>>))
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, native_task_timeout_atom, "nativetout")
 CAF_END_TYPE_ID_BLOCK(miaow_internal_module)
 
 namespace miaow::core {
@@ -153,7 +160,7 @@ class SubprocessState {
     // Respond when CAF reports that the actor running in the child has terminated
     void handle_worker_termination(SubprocessLaunchId launch_id, const caf::error& reason);
 
-    // Deliver one task result to the waiting job actor
+    // Deliver the child task result to the simulation unit's execute_task_atom request.
     void complete_task_response(TaskResult task_result);
 
     // Finish cleanup, then respond or quit
@@ -227,7 +234,8 @@ class SubprocessState {
     // CAF proxy for the worker actor running in the child identified by subprocess_pid_
     caf::actor subprocess_worker_actor_;
 
-    // Deferred response to the job actor; pending() reports whether delivery remains
+    // The unit requests execution from itself so it can store the output before replying
+    // to the job. This promise answers that execution request when the child finishes.
     caf::typed_response_promise<TaskResult> response_promise_;
 
     // Task payload retained until it is forwarded to the registered child
