@@ -84,7 +84,7 @@ class TwoJobsController final : public miaow::WorkflowController {
         WorkflowController::callback(workflow, child_id, result);
         const miaow::JobRecord& record = std::get<miaow::JobRecord>(result);
         std::printf("Workflow: child %llu finished (%zu tasks)\n",
-                    static_cast<unsigned long long>(child_id), record.task_results_.size());
+                    static_cast<unsigned long long>(child_id), record.task_records_.size());
         std::fflush(stdout);
     }
 

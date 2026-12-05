@@ -130,7 +130,7 @@ BOOST_AUTO_TEST_CASE(workflow) {
                 job_record, output_root / "run_0" /
                                 ("job_" + std::to_string(job_record.job_id_) + ".json"));
             miaow::tests::check_successful_tasks(job_record);
-            BOOST_REQUIRE_EQUAL(job_record.task_results_.size(), 6);
+            BOOST_REQUIRE_EQUAL(job_record.task_records_.size(), 6);
             for (std::size_t id = 1; id < job_record.task_timings_.size(); ++id) {
                 BOOST_TEST(job_record.task_timings_[id].dispatch_offset_ns_ >=
                            job_record.task_timings_[id - 1].completion_offset_ns_);

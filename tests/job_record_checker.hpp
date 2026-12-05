@@ -22,7 +22,7 @@ inline nlohmann::json check_job_record(const miaow::JobRecord& record,
     BOOST_TEST(job_record.at("job_id").is_number_unsigned());
     BOOST_TEST(job_record.at("miaow_version").get<std::string>() ==
                miaow::core::build_version);
-    BOOST_TEST(job_record.at("summary").at("task_count") == record.task_results_.size());
+    BOOST_TEST(job_record.at("summary").at("task_count") == record.task_records_.size());
     const auto& profile = job_record.at("profile");
     const std::vector<std::string> columns{"task_id",
                                            "unit_id",
@@ -32,11 +32,11 @@ inline nlohmann::json check_job_record(const miaow::JobRecord& record,
                                            "completion_offset_ns"};
     BOOST_TEST(profile.at("columns") == columns);
     BOOST_REQUIRE(profile.at("tasks").is_array());
-    BOOST_REQUIRE_EQUAL(profile.at("tasks").size(), record.task_results_.size());
+    BOOST_REQUIRE_EQUAL(profile.at("tasks").size(), record.task_records_.size());
     nlohmann::json failures = nlohmann::json::array();
     nlohmann::json artifacts = nlohmann::json::array();
-    for (std::size_t id = 0; id < record.task_results_.size(); ++id) {
-        const miaow::TaskResult& result = *record.task_results_.at(id);
+    for (std::size_t id = 0; id < record.task_records_.size(); ++id) {
+        const miaow::TaskRecord& result = *record.task_records_.at(id);
         const auto& row = profile.at("tasks").at(id);
         BOOST_TEST(row.at(0).is_number_unsigned());
         BOOST_TEST(row.at(0).get<std::size_t>() == id);
@@ -63,10 +63,10 @@ inline nlohmann::json check_job_record(const miaow::JobRecord& record,
 }
 
 inline void check_successful_tasks(const miaow::JobRecord& record) {
-    for (std::size_t id = 0; id < record.task_results_.size(); ++id) {
+    for (std::size_t id = 0; id < record.task_records_.size(); ++id) {
         BOOST_TEST_CONTEXT("task " << id) {
             BOOST_TEST(
-                (record.task_results_.at(id)->status_ == miaow::TaskStatus::succeeded));
+                (record.task_records_.at(id)->status_ == miaow::TaskStatus::succeeded));
             BOOST_TEST(record.task_timings_.at(id).dispatch_offset_ns_ >= 0);
         }
     }

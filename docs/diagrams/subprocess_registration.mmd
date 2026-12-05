@@ -41,4 +41,5 @@ sequenceDiagram
     U-)W: get_atom + retained Task
     W->>W: task_handler_(task)
     W-->>U: TaskResult
-    U-->>J: TaskResult
+    U->>U: Retain output under its task ID
+    U-->>J: Completion and any requested output

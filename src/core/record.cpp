@@ -11,10 +11,10 @@
 
 namespace miaow {
 
-JobRecord::JobRecord(JobId job_id, std::vector<std::optional<TaskResult>> task_results,
+JobRecord::JobRecord(JobId job_id, std::vector<std::optional<TaskRecord>> task_records,
                      std::vector<TaskTiming> task_timings,
                      std::chrono::duration<double> run_time, caf::config_value output)
-    : job_id_{job_id}, task_results_{std::move(task_results)}, task_timings_{std::move(
+    : job_id_{job_id}, task_records_{std::move(task_records)}, task_timings_{std::move(
                                                                    task_timings)},
       run_time_{run_time}, output_{std::move(output)}, miaow_version_{core::build_version} {
 }
@@ -33,7 +33,7 @@ void Job::write_job_record(const JobRecord& record) const {
     }
 
     std::size_t failed_task_count = 0;
-    for (const std::optional<TaskResult>& result : record.task_results_) {
+    for (const std::optional<TaskRecord>& result : record.task_records_) {
         if (result->status_ == TaskStatus::failed) {
             ++failed_task_count;
         }
@@ -47,7 +47,7 @@ void Job::write_job_record(const JobRecord& record) const {
     output << "{\n  \"job_id\": " << nlohmann::ordered_json(record.job_id_).dump()
            << ",\n  \"miaow_version\": "
            << nlohmann::ordered_json(record.miaow_version_).dump() << ",\n  \"summary\": "
-           << nlohmann::ordered_json{{"task_count", record.task_results_.size()},
+           << nlohmann::ordered_json{{"task_count", record.task_records_.size()},
                                      {"failed_task_count", failed_task_count},
                                      {"run_time_seconds", record.run_time_.count()}}
                   .dump();
@@ -58,8 +58,8 @@ void Job::write_job_record(const JobRecord& record) const {
     // Failure and artifact rows are sparse and derived from retained results
     output << ",\n  \"failures\": [";
     bool first = true;
-    for (std::size_t index = 0; index < record.task_results_.size(); ++index) {
-        const TaskResult& result = *record.task_results_[index];
+    for (std::size_t index = 0; index < record.task_records_.size(); ++index) {
+        const TaskRecord& result = *record.task_records_[index];
         if (result.status_ == TaskStatus::failed) {
             output << (first ? "\n" : ",\n")
                    << nlohmann::ordered_json{{"task_id", index},
@@ -70,8 +70,8 @@ void Job::write_job_record(const JobRecord& record) const {
     }
     output << "\n  ],\n  \"artifacts\": [";
     first = true;
-    for (std::size_t index = 0; index < record.task_results_.size(); ++index) {
-        const TaskResult& result = *record.task_results_[index];
+    for (std::size_t index = 0; index < record.task_records_.size(); ++index) {
+        const TaskRecord& result = *record.task_records_[index];
         if (!result.artifact_paths_.empty()) {
             output << (first ? "\n" : ",\n")
                    << nlohmann::ordered_json{{"task_id", index},
@@ -104,7 +104,7 @@ void Job::write_job_record(const JobRecord& record) const {
         const TaskTiming& timing = record.task_timings_[index];
         const auto row = nlohmann::ordered_json::array(
             {index, task.unit_id_, operation_ids.at(task.operation_),
-             task_status_to_string(record.task_results_[index]->status_),
+             task_status_to_string(record.task_records_[index]->status_),
              timing.dispatch_offset_ns_ >= 0
                  ? nlohmann::ordered_json(timing.dispatch_offset_ns_)
                  : nullptr,

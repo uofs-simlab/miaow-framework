@@ -34,10 +34,10 @@ int main(int argc, char* argv[]) {
 
         // Print the structured output recorded for every completed iteration
         std::cout << "\nHeron iterations:\n" << std::setprecision(10);
-        for (std::size_t index = 0; index < job_record.task_results_.size(); ++index) {
+        const auto& iterations = caf::get<caf::config_value::list>(job_record.output_);
+        for (std::size_t index = 0; index < iterations.size(); ++index) {
             const caf::config_value::dictionary& output =
-                caf::get<caf::config_value::dictionary>(
-                    job_record.task_results_[index]->output_);
+                caf::get<caf::config_value::dictionary>(iterations[index]);
             std::cout << "  iteration " << index + 1 << ": estimate="
                       << caf::get<caf::config_value::real>(output, "estimate")
                       << ", residual="

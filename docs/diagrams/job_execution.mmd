@@ -33,10 +33,12 @@ sequenceDiagram
     U->>U: Construct TaskExecutor once
 
     loop Tasks assigned to this unit
-        J-)U: get_atom + Task
+        J-)U: Task ID, operation, and referenced producers
+        U->>U: Fetch referenced inputs before execution
         U->>U: TaskExecutor::execute(task)
-        U-->>J: TaskResult
-        J->>J: Store indexed result<br/>Save completed task ID<br/>for controller callback
+        U->>U: Store output under its task ID
+        U-->>J: Completion and any requested output
+        J->>J: Store completion record<br/>Save completed task ID<br/>for controller callback
         J->>J: JobController::callback()<br/>according to selected policy
     end
 

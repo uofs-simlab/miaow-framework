@@ -22,11 +22,39 @@ namespace miaow::examples::model_coupling {
 
 constexpr std::array unit_labels{"source", "receiver"};
 
+// Save the field and clock queries that the caller will display after the job ends.
+// A source field can also be fetched directly by the receiver for its next update.
+class CouplingController final : public miaow::JobController {
+  public:
+    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed,
+                  std::span<const miaow::UnitFailure> failed_units) override {
+        JobController::callback(job, completed, failed_units);
+        for (miaow::TaskId id : completed) {
+            const Task& task = job.task(id);
+            const std::string& model = job.unit_label(task.unit_id_);
+            // Each model's reads form a dependency chain, so its history is in time order.
+            if (task.operation_ == "get_value") {
+                samples_[model + "_temperatures"].as_list().push_back(job.output(id));
+            } else if (task.operation_ == "get_current_time") {
+                samples_.emplace(model + "_time", job.output(id));
+            }
+        }
+    }
+
+    caf::config_value finalize() override {
+        return caf::config_value{std::move(samples_)};
+    }
+
+  private:
+    caf::config_value::dictionary samples_{{"source_temperatures",
+                                            caf::config_value{caf::config_value::list{}}},
+                                           {"receiver_temperatures",
+                                            caf::config_value{caf::config_value::list{}}}};
+};
+
 // Build the complete coupling DAG for one source and one receiver heat model
 inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
-                           const nlohmann::json& config,
-                           std::vector<std::array<miaow::TaskId, 2>>& temperature_queries,
-                           std::array<miaow::TaskId, 2>& time_queries) {
+                           const nlohmann::json& config) {
     const std::int64_t number_of_steps = config.value("number_of_steps", std::int64_t{3});
     if (number_of_steps < 0) {
         throw std::invalid_argument("number_of_steps must be non-negative");
@@ -38,6 +66,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
 
     // Declare the two model units
     miaow::Job job;
+    job.set_controller(std::make_unique<CouplingController>());
     const std::array units{job.add_unit(unit_labels[0], heat),
                            job.add_unit(unit_labels[1], heat)};
 
@@ -68,6 +97,8 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
         const miaow::TaskId source_get_value =
             job.add_task(units[0], source_update, "get_value", temperature);
 
+        job.request_output(source_get_value);
+
         // Transfer after both the source read and receiver's preceding work finish
         const miaow::TaskId receiver_set_value =
             job.add_task(units[1],
@@ -82,7 +113,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
         // Capture the receiver field before its next write
         previous_receiver_task =
             job.add_task(units[1], receiver_update, "get_value", temperature);
-        temperature_queries.push_back({source_get_value, previous_receiver_task});
+        job.request_output(previous_receiver_task);
 
         // The source can advance again as soon as its snapshot has been captured
         previous_source_task = source_get_value;
@@ -93,7 +124,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
     for (std::size_t index = 0; index < units.size(); ++index) {
         const miaow::TaskId get_current_time =
             job.add_task(units[index], previous_tasks[index], "get_current_time");
-        time_queries[index] = get_current_time;
+        job.request_output(get_current_time);
         job.add_task(units[index], get_current_time, "finalize");
     }
 

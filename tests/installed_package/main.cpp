@@ -14,7 +14,7 @@ int main(int, char* argv[]) {
     miaow::Runtime runtime(registry);
     miaow::JobHandle handle = runtime.submit_job(std::move(job));
     const miaow::JobRecord record = handle.get();
-    const miaow::TaskResult& result = record.task_results_.at(0).value();
+    const miaow::TaskRecord& result = record.task_records_.at(0).value();
     if (result.status_ == miaow::TaskStatus::failed &&
         result.message_.starts_with("BMI error: model is not initialized")) {
         return 0;

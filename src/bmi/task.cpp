@@ -167,14 +167,15 @@ TaskResult run_model(bmi_api::Bmi& model, const std::string& init_config,
         model.Finalize();
     } catch (...) {
         TaskResult result = make_failed_task_result(std::current_exception(), "BMI error");
-        result.message_ += " (updates: " + std::to_string(completed_updates) + ")";
+        result.record_.message_ += " (updates: " + std::to_string(completed_updates) + ")";
         if (needs_finalization) {
             try {
                 model.Finalize();
             } catch (...) {
-                result.message_ += " | " + make_failed_task_result(std::current_exception(),
-                                                                   "BMI finalize error")
-                                               .message_;
+                result.record_.message_ +=
+                    " | " +
+                    make_failed_task_result(std::current_exception(), "BMI finalize error")
+                        .record_.message_;
             }
         }
         return result;
@@ -344,9 +345,9 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
                     }
                 }
                 TaskResult result = execute_operation(operation);
-                if (result.status_ != TaskStatus::succeeded) {
-                    result.message_ =
-                        "sequence/" + operation.operation_ + ": " + result.message_;
+                if (result.record_.status_ != TaskStatus::succeeded) {
+                    result.record_.message_ =
+                        "sequence/" + operation.operation_ + ": " + result.record_.message_;
                     return result;
                 }
                 if (operation.operation_ == "get_value" ||
