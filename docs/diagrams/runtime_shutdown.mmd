@@ -27,6 +27,7 @@ sequenceDiagram
     participant F as workflow_actor
     participant J as job_actor
     participant U as simulation_unit_actor
+    participant E as executor_actor
 
     R->>R: Take pending root promises<br/>under mutex, then unlock
     R->>R: Set Runtime shutdown exceptions<br/>including queued submissions
@@ -45,7 +46,10 @@ sequenceDiagram
         F-->>S: Actor terminates<br/>after quit()
     and Job and unit cleanup
         J-)U: shutdown_atom<br/>for each live unit
-        U->>U: Release executor<br/>For SubprocessTaskExecutor:<br/>terminate child and wait for exit
+        U-)E: shutdown_atom
+        E->>E: Release executor and reap any child
+        destroy E
+        E-->>U: CAF termination notification
         destroy U
         U-->>J: CAF termination<br/>notification
         Note over J: Wait for all unit actors to terminate

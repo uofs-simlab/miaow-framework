@@ -43,9 +43,9 @@ CAF_BEGIN_TYPE_ID_BLOCK(miaow_internal_module, caf::id_block::miaow_module::end)
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::Job>))
 // Job deadline for the receiving job actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, job_timeout_atom, "jobtout")
-// Shutdown request for an orchestrator, job, or simulation unit actor
+// Shutdown request for an orchestrator, job, simulation unit, or executor actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, shutdown_atom, "shutdown")
-// Launch ID reservation carrying the owning simulation unit actor
+// Launch ID reservation carrying the owning executor actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, reserve_subprocess_launch_id_atom,
              "reslnchid")
 // Launch ID release carrying the ID that can no longer register
@@ -127,7 +127,7 @@ enum class SubprocessPhase {
     stopping_subprocess,
 };
 
-// Process, child actor, and pending request state for one local simulation_unit_actor
+// Process, child actor, and pending request state for one local executor actor
 class SubprocessState {
   public:
     // Retain the owning actor, registration endpoint, and task and shutdown limits
@@ -160,7 +160,7 @@ class SubprocessState {
     // Respond when CAF reports that the actor running in the child has terminated
     void handle_worker_termination(SubprocessLaunchId launch_id, const caf::error& reason);
 
-    // Deliver the child task result to the simulation unit's execute_task_atom request.
+    // Deliver the child task result to the executor actor's pending execution request.
     void complete_task_response(TaskResult task_result);
 
     // Finish cleanup, then respond or quit
@@ -190,7 +190,7 @@ class SubprocessState {
     // Reserve an ID before launching a child that can register with the parent
     void request_subprocess_launch_id();
 
-    // Owning simulation-unit actor serializes requests, timers, and shutdown
+    // Owning executor actor serializes requests, timers, and shutdown
     caf::event_based_actor* const owner_;
 
     // Runtime-local registrar used for launch ID reservation and child registration
@@ -215,7 +215,7 @@ class SubprocessState {
     // - waiting_for_task_result: response and all child resources; payload is forwarded
     // - stopping_subprocess: child cleanup and possibly a failed task result
     // Requests retain their Task until forwarding; the unit executable spans the lifecycle
-    // Mutated only through callbacks serialized by the owning simulation_unit_actor
+    // Mutated only through callbacks serialized by the owning executor actor
     SubprocessPhase phase_{SubprocessPhase::idle};
 
     // Child resources while idle
@@ -225,7 +225,7 @@ class SubprocessState {
     // Identifies one launch so stale messages cannot affect another unit
     std::optional<SubprocessLaunchId> launch_id_;
 
-    // Exact POSIX child owned and reaped only by this simulation_unit_actor
+    // Exact POSIX child owned and reaped only by this executor actor
     std::optional<pid_t> subprocess_pid_;
 
     // Fixed deadline while awaiting orderly child exit; cleared after forced termination
@@ -262,7 +262,7 @@ class SubprocessState {
     bool context_failed_{false};
 };
 
-// Allocate launch IDs and forward child handles to their owning unit actors
+// Allocate launch IDs and forward child handles to their owning executor actors
 class SubprocessRegistration {
   public:
     caf::behavior make_behavior();
@@ -270,6 +270,28 @@ class SubprocessRegistration {
   private:
     SubprocessLaunchId next_launch_id_{0};
     std::unordered_map<SubprocessLaunchId, caf::actor> launch_owner_actors_;
+};
+
+// One actor per simulation unit owns the executor and handles its shutdown.
+class ExecutorActor {
+  public:
+    ExecutorActor(caf::event_based_actor* self, TaskExecutorId executor_id,
+                  std::shared_ptr<const TaskExecutorRegistry> registry,
+                  caf::actor registration_actor, std::uint16_t registration_port,
+                  std::chrono::milliseconds task_timeout,
+                  std::chrono::milliseconds shutdown_grace_period,
+                  std::string log_directory);
+    ~ExecutorActor();
+    caf::behavior make_behavior();
+
+  private:
+    caf::event_based_actor* self_;
+    SubprocessState subprocess_state_;
+    std::unique_ptr<TaskExecutor> task_executor_;
+    TaskExecutorId executor_id_;
+    std::shared_ptr<const TaskExecutorRegistry> registry_;
+    std::chrono::milliseconds task_timeout_;
+    caf::disposable native_task_timeout_;
 };
 
 // Root actor owned by Runtime: starts jobs and workflows and delivers their results

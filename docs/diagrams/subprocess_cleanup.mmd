@@ -23,6 +23,7 @@ sequenceDiagram
     box transparent Parent process
         participant J as job_actor
         participant U as simulation_unit_actor
+        participant E as executor_actor
         participant Reg as subprocess_registration_actor
     end
     box transparent Persistent subprocess
@@ -30,31 +31,34 @@ sequenceDiagram
     end
 
     J-)U: shutdown_atom
-    U->>U: Release TaskExecutor<br/>SubprocessState::shutdown()
-    U-)Reg: release_subprocess_launch_id_atom<br/>launch ID
+    U-)E: shutdown_atom
+    E->>E: Release TaskExecutor<br/>SubprocessState::shutdown()
+    E-)Reg: release_subprocess_launch_id_atom<br/>launch ID
     alt Registered worker and positive grace period
-        U->>P: CAF worker exit request
+        E->>P: CAF worker exit request
         Note over P: Finish active handler,<br/>return from run_subprocess_worker(),<br/>and destroy child-owned resources
     else No registered worker or no grace period
-        U->>P: SIGKILL (process)
+        E->>P: SIGKILL (process)
     end
-    U-)U: poll_subprocess_exit_atom
+    E-)E: poll_subprocess_exit_atom
     loop Until child is reaped
-        U->>U: waitpid(pid, WNOHANG)
+        E->>E: waitpid(pid, WNOHANG)
         opt Child still running
             opt Shutdown grace deadline expires
-                U->>P: SIGKILL (process)
+                E->>P: SIGKILL (process)
             end
-            U-)U: poll_subprocess_exit_atom<br/>(delayed)
+            E-)E: poll_subprocess_exit_atom<br/>(delayed)
         end
     end
     destroy P
-    P-->>U: Child exit status<br/>collected by waitpid()
-    U->>U: Release child resources
+    P-->>E: Child exit status<br/>collected by waitpid()
+    E->>E: Release child resources
     opt Execution request awaiting a response
-        U-->>U: Reply to execute_task_atom<br/>with TaskResult or CAF error
+        E-->>E: Resolve the pending request<br/>with TaskResult or CAF error
     end
-    U->>U: quit()
+    E->>E: quit()
+    destroy E
+    E-->>U: CAF termination notification
     destroy U
     U-->>J: CAF termination<br/>notification
     J->>J: unit_terminated()

@@ -40,6 +40,7 @@ class SimulationUnit;
 class Workflow;
 
 namespace core {
+class ExecutorActor;
 class SubprocessState;
 
 // Runtime-local lookup key allocated before a root workflow actor exists
@@ -557,7 +558,7 @@ class TaskExecutorRegistry {
     TaskExecutorId next_task_executor_id_{1};
 
     friend class Job;
-    friend class SimulationUnit;
+    friend class core::ExecutorActor;
     friend class core::SubprocessState;
 };
 
@@ -701,10 +702,10 @@ class WorkflowController {
 };
 
 /**
- * @brief CAF-managed simulation-unit state with an executor retained across tasks.
+ * @brief CAF-managed simulation-unit state that retains completed task outputs.
  *
- * Each SimulationUnit owns its own executor instance, constructed when the actor starts
- * and retained across tasks.
+ * A dedicated actor owns the executor so the unit can answer output requests while
+ * the executor runs the next task.
  */
 class SimulationUnit {
   public:
@@ -727,13 +728,8 @@ class SimulationUnit {
     /// @endcond
 
   private:
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
-    std::unique_ptr<core::SubprocessState> subprocess_state_;
-    TaskExecutorId task_executor_id_;
-    std::unique_ptr<TaskExecutor> task_executor_;
     caf::event_based_actor* self_;
-    std::chrono::milliseconds task_request_timeout_;
-    caf::disposable native_task_timeout_;
+    caf::actor executor_actor_;
     // Store an owned snapshot for each completed task. A later call on the same
     // model may overwrite model memory while consumers still need the earlier value.
     std::unordered_map<TaskId, caf::config_value> task_outputs_;
@@ -1127,9 +1123,9 @@ template <class Inspector> bool inspect(Inspector& inspector, WorkflowRecord& re
  * @brief Actor runtime for orchestrating simulation `Task`s.
  *
  * The runtime is model-agnostic and thread-safe.
- * Each job manages its simulation units. Each SimulationUnit owns its executor instance
- * and any subprocess resources. The controller handles unavailable units; its default
- * policy fails the job.
+ * Each job manages its simulation units. Each unit has an executor actor that owns the
+ * model instance or subprocess resources. The controller handles unavailable units; its
+ * default policy fails the job.
  */
 class Runtime {
   public:
