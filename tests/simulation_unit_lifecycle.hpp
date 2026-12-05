@@ -42,6 +42,11 @@ class CounterTaskExecutor final : public miaow::TaskExecutor {
         if (task.operation_ == "fail") {
             return miaow::make_failed_task_result("intentional task failure");
         }
+        if (task.operation_ == "report_receiver_down") {
+            // Simulate forwarding the error from a request whose recipient stopped
+            // before replying. The simulation unit itself is still running.
+            return caf::sec::request_receiver_down;
+        }
         if (task.operation_ == "sum") {
             const std::int64_t sum = caf::get<std::int64_t>(task.args_.at(0)) +
                                      caf::get<std::int64_t>(task.args_.at(1));
@@ -449,6 +454,11 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
         }
         job.release_after(producer, std::vector<miaow::TaskId>{first, second});
         controller = std::make_unique<ReleaseAfterController>(producer, second);
+    } else if (scenario_name == "executor_reports_receiver_down") {
+        const miaow::SimulationUnitId unit = job.add_unit("counter", counter);
+        job.add_task(unit, "report_receiver_down");
+        job.add_task(unit, "increment");
+        controller = std::make_unique<miaow::JobController>(policy);
     } else if (scenario_name == "removal_with_queued_work") {
         controller = std::make_unique<RemovalController>(counter, policy);
     } else if (scenario_name == "replacement_after_failure") {

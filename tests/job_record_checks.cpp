@@ -402,6 +402,11 @@ BOOST_FIXTURE_TEST_CASE(simulation_unit_release_after, JobRecordChecker) {
     BOOST_TEST(caf::get<std::int64_t>(outputs.at(2)) == 1);
 }
 
+BOOST_FIXTURE_TEST_CASE(simulation_unit_executor_reports_receiver_down, JobRecordChecker) {
+    BOOST_TEST((result(0).status_ == miaow::TaskStatus::failed));
+    BOOST_TEST((result(1).status_ == miaow::TaskStatus::succeeded));
+}
+
 BOOST_FIXTURE_TEST_CASE(bmi_lifecycle, JobRecordChecker) {
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), 11);
     for (std::size_t id = 0; id < record.task_records_.size(); ++id) {

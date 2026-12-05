@@ -453,6 +453,11 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
 
        Sends one task's output to two consumers and schedules its release with ``release_after()``.
      - Both consumers receive the original value. The controller reads it in the last consumer's completion callback and returns it in ``JobRecord::output_``. At finalization, ``job.output(producer)`` is null and the producer's ``TaskRecord`` retains its success status.
+   * - `miaow_simulation_unit_executor_reports_receiver_down`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Queues two independent tasks on one simulation unit with one worker slot. The executor returns ``caf::sec::request_receiver_down`` for the first task.
+     - The first task fails. The same unit executes the queued increment successfully.
    * - `miaow_subprocess_launch_failure`_
      - `simulation_unit_lifecycle.hpp`_
 
@@ -526,6 +531,7 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
 .. _miaow_simulation_unit_removal_with_queued_work: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work.json
 .. _simulation_unit_lifecycle.hpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/simulation_unit_lifecycle.hpp
 .. _miaow_simulation_unit_release_after: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_release_after.json
+.. _miaow_simulation_unit_executor_reports_receiver_down: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_executor_reports_receiver_down.json
 .. _miaow_subprocess_launch_failure: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_launch_failure.json
 .. _subprocess_shutdown_worker.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/subprocess_shutdown_worker.cpp
 .. _miaow_subprocess_shutdown_within_grace: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_within_grace.json

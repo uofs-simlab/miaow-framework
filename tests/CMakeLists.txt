@@ -47,6 +47,12 @@ miaow_add_example_test(
     CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/unit_release_after.json"
 )
 miaow_add_example_test(
+    TEST_NAME miaow_simulation_unit_executor_reports_receiver_down
+    EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
+    REGRESSION simulation_unit_executor_reports_receiver_down
+    CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/unit_executor_reports_receiver_down.json"
+)
+miaow_add_example_test(
     TEST_NAME miaow_subprocess_launch_failure
     EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
     REGRESSION subprocess_launch_failure
