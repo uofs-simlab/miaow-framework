@@ -23,6 +23,7 @@ sequenceDiagram
     box transparent Parent process
         participant J as job_actor
         participant U as simulation_unit_actor
+        participant E as executor_actor
         participant Reg as subprocess_registration_actor
     end
     box transparent Persistent subprocess
@@ -31,15 +32,17 @@ sequenceDiagram
     end
 
     J-)U: get_atom + first Task
-    U-)Reg: reserve_subprocess_launch_id_atom<br/>owner handle
-    Reg-->>U: SubprocessLaunchId
-    U->>U: posix_spawn()<br/>with registration endpoint and launch ID
+    U-)E: Resolved task
+    E-)Reg: reserve_subprocess_launch_id_atom<br/>owner handle
+    Reg-->>E: SubprocessLaunchId
+    E->>E: posix_spawn()<br/>with registration endpoint and launch ID
     Note over A,W: Child starts its actor system<br/>and spawns SubprocessWorker
     A-)Reg: register_subprocess_worker_atom<br/>launch ID, worker handle
-    Reg-)U: register_subprocess_worker_atom<br/>launch ID, worker handle
-    U->>U: Monitor worker actor
-    U-)W: get_atom + retained Task
+    Reg-)E: register_subprocess_worker_atom<br/>launch ID, worker handle
+    E->>E: Monitor worker actor
+    E-)W: get_atom + retained Task
     W->>W: task_handler_(task)
-    W-->>U: TaskResult
+    W-->>E: TaskResult
+    E-->>U: TaskResult
     U->>U: Retain output under its task ID
     U-->>J: Completion and any requested output

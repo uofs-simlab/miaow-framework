@@ -30,12 +30,16 @@ sequenceDiagram
     J->>J: JobController::initialize(job)
     create participant U as simulation_unit_actor
     J->>U: spawn SimulationUnit<br/>on first dispatch
-    U->>U: Construct TaskExecutor once
+    create participant E as executor_actor
+    U->>E: Spawn executor actor
+    E->>E: Construct TaskExecutor once
 
     loop Tasks assigned to this unit
         J-)U: Task ID, operation, and referenced producers
         U->>U: Fetch referenced inputs before execution
-        U->>U: TaskExecutor::execute(task)
+        U-)E: Resolved task
+        E->>E: TaskExecutor::execute(task)
+        E-->>U: TaskResult
         U->>U: Store output under its task ID
         U-->>J: Completion and any requested output
         J->>J: Store completion record<br/>Save completed task ID<br/>for controller callback
@@ -43,7 +47,10 @@ sequenceDiagram
     end
 
     J-)U: shutdown_atom
-    U->>U: Release executor<br/>For SubprocessTaskExecutor:<br/>terminate child and wait for exit
+    U-)E: shutdown_atom
+    E->>E: Release executor and reap any child
+    destroy E
+    E-->>U: CAF termination notification
     destroy U
     U-->>J: CAF termination<br/>notification
     J->>J: JobController::finalize()

@@ -10,7 +10,7 @@ A ``Job`` groups simulation units, tasks to execute on them, and a controller th
 
 Workflows are optional layers of coordination above jobs. A ``Workflow`` can submit jobs and use their results to decide what to run next. It can also submit other workflows, allowing multiple levels of coordination within the same runtime.
 
-A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, such as a whole model or a spatial subdomain. A ``Task`` requests an operation on a particular unit and supplies its arguments. Each unit owns an executor: a C++ object implementing the ``TaskExecutor`` interface that carries out those operations. The executor can retain state between tasks.
+A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, such as a whole model or a spatial subdomain. A ``Task`` requests an operation on a particular unit and supplies its arguments. Each unit has a dedicated executor actor that owns its ``TaskExecutor`` and retains the model state between calls. The simulation-unit actor keeps completed outputs and can answer a consumer’s request while the executor runs the next model operation, provided a CAF scheduler thread is available.
 
 The orchestrator is the root actor of each ``Runtime``. It spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
 
@@ -226,12 +226,12 @@ By default, each child's CAF actor system uses one scheduler thread with the ``s
 
 Each child writes stdout and stderr to ``unit_<unit_id>_stdout.log`` and ``unit_<unit_id>_stderr.log``, using the job's unit ID. The same files capture output across all tasks executed by that child.
 
-``SubprocessState`` manages the child's launch, communication, and termination inside the unit actor. The unit actor can process messages while waiting for the child; it does not block a parent scheduler thread for the duration of the computation.
+``SubprocessState`` manages the child's launch, communication, and termination inside the executor actor. The executor actor can process messages while waiting for the child; it does not block a parent scheduler thread for the duration of the computation.
 
 Registration and reuse
 ^^^^^^^^^^^^^^^^^^^^^^
 
-Before the first task can execute, the parent needs the child worker's actor handle to send it messages. The child registers that handle with ``subprocess_registration_actor``, which routes it to the unit that launched the child. The unit then sends the waiting task. Later tasks reuse the same child and handler, invoked serially once per task.
+Before the first task can execute, the parent needs the child worker's actor handle to send it messages. The child registers that handle with ``subprocess_registration_actor``, which routes it to the executor actor that launched the child. That actor then sends the waiting task. Later tasks reuse the same child and handler, invoked serially once per task.
 
 .. mermaid:: diagrams/subprocess_registration.mmd
    :alt: Subprocess launch, worker registration, and first task response
@@ -297,7 +297,7 @@ The callback receives the affected records and the ``UnitFailure`` together. Asy
 Timeouts
 ^^^^^^^^
 
-The job deadline covers input retrieval, including a wait for a producer to finish a synchronous operation before it can serve an earlier output. Once all inputs are ready, an in-process unit schedules a timeout message for the job actor immediately before it calls the executor. The job can then fail the unit even while the executor is still running. When the unit handles the executor's reply, it cancels the timer before storing the output in ``SimulationUnit::task_outputs_`` or returning a requested output to the job. For subprocess tasks, the child request timeout starts when the parent sends the operation to its worker.
+The job deadline covers input retrieval. Once all inputs are ready, the simulation unit sends the task to its executor actor. For an in-process call, the executor actor schedules a timeout message for the job immediately before calling ``TaskExecutor::execute()``. It cancels the timer when it handles the executor’s reply, before the simulation unit stores the output or returns a requested copy to the job. For subprocess tasks, the child request timeout starts when the parent sends the operation to its worker.
 
 A task timeout makes its unit unavailable and is reported to the controller as a ``UnitFailure``. At a job timeout, the job actor marks all unfinished tasks as failed and tells each simulation-unit actor to shut down. The controller cannot extend this deadline. Task records created because of the job timeout are not passed to ``callback()``; ``finalize()`` can return output based on earlier callbacks.
 
