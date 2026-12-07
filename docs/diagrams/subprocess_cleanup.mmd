@@ -51,8 +51,8 @@ sequenceDiagram
     destroy P
     P-->>U: Child exit status<br/>collected by waitpid()
     U->>U: Release child resources
-    opt Task awaiting a response
-        U-->>J: TaskResult or CAF error
+    opt Execution request awaiting a response
+        U-->>U: Reply to execute_task_atom<br/>with TaskResult or CAF error
     end
     U->>U: quit()
     destroy U

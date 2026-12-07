@@ -17,6 +17,14 @@
 
 namespace miaow {
 
+namespace {
+
+bool is_receiver_down_or_broken_promise(const caf::error& error) {
+    return error == caf::sec::request_receiver_down || error == caf::sec::broken_promise;
+}
+
+} // namespace
+
 // Release execution resources while retaining the unit's identity
 void Job::shutdown_unit(std::size_t unit_index) {
     UnitBinding& unit = units_[unit_index];
@@ -97,7 +105,7 @@ void Job::finish_job() {
             caf::config_value output = job_controller_->finalize();
             const std::chrono::duration<double> run_time =
                 std::chrono::steady_clock::now() - job_start_time_;
-            JobRecord record{job_id_, std::move(task_results_), std::move(task_timings_),
+            JobRecord record{job_id_, std::move(task_records_), std::move(task_timings_),
                              run_time, std::move(output)};
             if (!run_directory_.empty()) {
                 write_job_record(record);
@@ -128,38 +136,47 @@ void Job::begin_job_error_shutdown(std::string error_message) {
 
 // Record each task once, including queued tasks invalidated by unit loss or a deadline
 void Job::record_task(std::size_t task_index, TaskResult task_result) {
-    if (task_results_.at(task_index)) {
+    if (task_records_.at(task_index)) {
         return;
     }
 
-    // Undispatched terminal tasks will never resolve their input references
-    if (task_timings_[task_index].dispatch_offset_ns_ < 0) {
-        remove_queued_output_references(task_index);
+    // Once this consumer succeeds or fails, it cannot issue another fetch. If it
+    // held the last reference to an explicitly released value, the producer can
+    // erase its snapshot even when the consumer failed before execution.
+    for (const auto& [argument, producer] : tasks_[task_index].output_references_) {
+        const auto found = unfinished_output_references_.find(producer);
+        if (--found->second == 0) {
+            unfinished_output_references_.erase(found);
+            if (task_data_released_[producer]) {
+                release_producer_output(producer);
+            }
+        }
     }
     task_timings_[task_index].completion_offset_ns_ =
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - job_start_time_)
             .count();
-    task_results_[task_index] = std::move(task_result);
+    if (tasks_[task_index].deliver_output_to_job_) {
+        collected_outputs_.emplace(task_index, std::move(task_result.output_));
+    }
+    task_records_[task_index] = std::move(task_result.record_);
     unprocessed_finished_task_ids_.push_back(static_cast<TaskId>(task_index));
-    if (task_results_[task_index]->status_ == TaskStatus::failed) {
+    if (task_records_[task_index]->status_ == TaskStatus::failed) {
         needs_dependency_failure_check_ = true;
     }
 }
 
-void Job::remove_queued_output_references(std::size_t task_index) {
-    for (const auto& reference : tasks_[task_index].output_references_) {
-        const auto found = queued_output_references_.find(reference.second);
-        if (--found->second == 0) {
-            queued_output_references_.erase(found);
-        }
+void Job::release_producer_output(TaskId producer) {
+    const caf::actor& actor = units_[tasks_[producer].unit_id_].simulation_unit_actor_;
+    if (actor) {
+        self_->mail(core::release_output_atom_v, producer).send(actor);
     }
 }
 
 // Record blocked tasks in submission order to propagate dependency failures
 bool Job::record_dependency_failure(std::size_t task_index) {
     for (TaskId dependency : tasks_[task_index].dependencies_) {
-        const std::optional<TaskResult>& result = task_results_[dependency];
+        const std::optional<TaskRecord>& result = task_records_[dependency];
         if (result && result->status_ == TaskStatus::failed) {
             record_task(task_index,
                         make_failed_task_result("prerequisite task " +
@@ -187,12 +204,12 @@ void Job::process_deferred_releases() {
 
         // Release the producer's data only if it is finished and all consumers have
         // finished processing it.
-        if (!task_results_.at(producer).has_value()) {
+        if (!task_records_.at(producer).has_value()) {
             return false;
         }
 
         for (TaskId consumer : consumers) {
-            if (!task_results_.at(consumer).has_value()) {
+            if (!task_records_.at(consumer).has_value()) {
                 return false;
             }
         }
@@ -285,13 +302,19 @@ void Job::advance() {
         }
     }
 
-    // Drain removal requests without interrupting accepted operations
+    // A closing unit must finish its own work and serve all consumers admitted
+    // before removal. Consumers release their references when they become terminal.
     for (std::size_t index = 0; index < units_.size(); ++index) {
         if (units_[index].state_ == UnitState::removal_requested &&
             !units_[index].active_task_index_ &&
             std::none_of(pending_task_indices_.begin(), pending_task_indices_.end(),
                          [this, index](std::size_t task_index) {
                              return tasks_[task_index].unit_id_ == index;
+                         }) &&
+            std::none_of(unfinished_output_references_.begin(),
+                         unfinished_output_references_.end(),
+                         [this, index](const auto& entry) {
+                             return tasks_[entry.first].unit_id_ == index;
                          })) {
             shutdown_unit(index);
         }
@@ -301,7 +324,7 @@ void Job::advance() {
 
 void Job::complete_task(std::size_t unit_index, std::size_t task_index,
                         TaskResult task_result) {
-    if (units_[unit_index].active_task_index_ != task_index || task_results_[task_index]) {
+    if (units_[unit_index].active_task_index_ != task_index || task_records_[task_index]) {
         return;
     }
     record_task(task_index, std::move(task_result));
@@ -367,7 +390,7 @@ void Job::dispatch_tasks() {
             const bool prerequisites_complete =
                 std::all_of(task.dependencies_.begin(), task.dependencies_.end(),
                             [this](TaskId prerequisite) {
-                                return task_results_[prerequisite].has_value();
+                                return task_records_[prerequisite].has_value();
                             });
             if (prerequisites_complete) {
                 break;
@@ -392,12 +415,16 @@ void Job::dispatch_tasks() {
         const std::size_t task_index = *pending;
         const std::size_t unit_index = tasks_[task_index].unit_id_;
 
-        // Resolve snapshots in the execution copy; scheduling data stays in this job
+        // Send producer addresses with the task. The job schedules using completion
+        // records; the consumer obtains each referenced value directly from its owner.
         const Task& task = tasks_[task_index];
         Task execution_task{task.unit_id_, task.operation_, task.args_};
         execution_task.task_output_dir_ = task.task_output_dir_;
-        for (const auto& [argument_index, producer] : task.output_references_) {
-            execution_task.args_[argument_index] = task_results_[producer]->output_;
+        std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
+        for (const auto& [consumer_argument_index, producer] : task.output_references_) {
+            const UnitBinding& owner = units_[tasks_[producer].unit_id_];
+            inputs.emplace_back(consumer_argument_index, producer,
+                                owner.simulation_unit_actor_);
         }
 
         // Start the unit actor when its first task is dispatched
@@ -423,8 +450,6 @@ void Job::dispatch_tasks() {
         }
 
         // Remove the selected task from the queue and occupy one task slot
-        // Its execution copy now owns the resolved input values
-        remove_queued_output_references(task_index);
         const caf::actor& simulation_unit_actor = unit.simulation_unit_actor_;
         unit.active_task_index_ = task_index;
         pending_task_indices_.erase(pending);
@@ -433,32 +458,34 @@ void Job::dispatch_tasks() {
         ++active_task_count_;
         --idle_unit_count;
 
-        // Dispatch with the backend's timeout policy
-        // SubprocessState owns subprocess deadlines and reports context loss after reaping
-        const caf::timespan timeout =
-            task_executor_registry_->is_subprocess(unit.task_executor_id_)
-                ? caf::infinite
-                : runtime_options_.task_request_timeout_;
+        // The job deadline covers input retrieval. The unit starts the task timeout
+        // once the arguments are ready and it can call the executor.
         task_timings_[task_index].dispatch_offset_ns_ =
             std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - job_start_time_)
                 .count();
-        self_->mail(caf::get_atom_v, std::move(execution_task))
-            .request(simulation_unit_actor, timeout)
+        self_
+            ->mail(caf::get_atom_v, static_cast<TaskId>(task_index),
+                   std::move(execution_task), std::move(inputs),
+                   task.deliver_output_to_job_)
+            .request(simulation_unit_actor, caf::infinite)
             .then(
                 [this, unit_index, task_index](TaskResult result) {
                     complete_task(unit_index, task_index, std::move(result));
                 },
                 [this, unit_index, task_index](const caf::error& error) {
-                    if (finishing_ || task_results_[task_index]) {
+                    if (finishing_ || task_records_[task_index]) {
+                        return;
+                    }
+                    if (is_receiver_down_or_broken_promise(error)) {
+                        // A unit can stop before replying to the job. Its termination
+                        // monitor reports the cause and fails the unit's queued work.
                         return;
                     }
                     if (error == caf::sec::request_timeout) {
                         fail_unit(unit_index, caf::to_string(error));
                         advance();
-                    } else if (error != caf::sec::request_receiver_down) {
-                        // The monitor records failed tasks using the actor's termination
-                        // reason
+                    } else {
                         complete_task(unit_index, task_index,
                                       make_failed_task_result(caf::to_string(error),
                                                               "CAF error"));
@@ -472,7 +499,9 @@ void Job::dispatch_tasks() {
     }
 }
 
-SimulationUnit::~SimulationUnit() = default;
+SimulationUnit::~SimulationUnit() {
+    native_task_timeout_.dispose();
+}
 SimulationUnit::SimulationUnit(SimulationUnit&&) noexcept = default;
 SimulationUnit& SimulationUnit::operator=(SimulationUnit&&) noexcept = default;
 
@@ -487,7 +516,88 @@ SimulationUnit::SimulationUnit(
           self, std::move(subprocess_registration_actor), subprocess_registration_port,
           task_request_timeout, subprocess_shutdown_grace_period,
           std::move(log_directory))),
-      task_executor_id_(executor_id) {}
+      task_executor_id_(executor_id), self_(self),
+      task_request_timeout_(task_request_timeout) {}
+
+void SimulationUnit::fetch_inputs(
+    TaskId task_id, Task task,
+    std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
+    bool deliver_output_to_job, caf::typed_response_promise<TaskResult> reply) {
+    // Resolve same-unit inputs from our own snapshots. Waiting asynchronously for a
+    // different producer keeps this mailbox free to serve its requests in turn.
+    while (!inputs.empty()) {
+        auto [consumer_argument_index, producer, owner] = std::move(inputs.back());
+        inputs.pop_back();
+        if (owner == self_) {
+            task.args_[consumer_argument_index] = task_outputs_.at(producer);
+            continue;
+        }
+        if (!owner) {
+            reply.deliver(make_failed_task_result("producer of task " +
+                                                      std::to_string(producer) +
+                                                      " is unavailable",
+                                                  "Dependency error"));
+            return;
+        }
+        self_->mail(core::fetch_output_atom_v, producer)
+            .request(owner, caf::infinite)
+            .then(
+                [this, task_id, task = std::move(task), inputs = std::move(inputs),
+                 consumer_argument_index, deliver_output_to_job,
+                 reply](caf::config_value value) mutable {
+                    task.args_[consumer_argument_index] = std::move(value);
+                    fetch_inputs(task_id, std::move(task), std::move(inputs),
+                                 deliver_output_to_job, reply);
+                },
+                [producer, reply](const caf::error& error) mutable {
+                    reply.deliver(make_failed_task_result("fetching output of task " +
+                                                              std::to_string(producer) +
+                                                              ": " + caf::to_string(error),
+                                                          "Dependency error"));
+                });
+        return;
+    }
+
+    execute_task(task_id, std::move(task), deliver_output_to_job, reply);
+}
+
+void SimulationUnit::execute_task(TaskId task_id, Task task, bool deliver_output_to_job,
+                                  caf::typed_response_promise<TaskResult> reply) {
+    // The original dispatch came from the job. The self-request below has this unit
+    // as its sender, so pass the job address along for native timeout delivery.
+    const caf::actor job_actor = caf::actor_cast<caf::actor>(reply.source());
+    // A subprocess executor answers the current CAF request after its child replies.
+    // Give execution its own request so that answer returns here. We must store the
+    // snapshot before telling the job it can dispatch consumers of this task.
+    self_->mail(core::execute_task_atom_v, task_id, std::move(task), job_actor)
+        .request(caf::actor_cast<caf::actor>(self_), caf::infinite)
+        .then(
+            [this, task_id, deliver_output_to_job, reply](TaskResult result) mutable {
+                // Storing a large output can take time after the executor has replied.
+                native_task_timeout_.dispose();
+                caf::config_value& snapshot = task_outputs_[task_id];
+                if (deliver_output_to_job) {
+                    snapshot = result.output_;
+                } else {
+                    snapshot = std::exchange(result.output_, caf::config_value{});
+                }
+                reply.deliver(std::move(result));
+            },
+            [this, reply](const caf::error& error) mutable {
+                native_task_timeout_.dispose();
+                // An executor can forward request_receiver_down if an actor it asked
+                // for data stops before replying. Dropping a pending response promise
+                // produces broken_promise. While the unit has its executor, either
+                // error fails only this task. Shutdown clears the executor, and the
+                // job's monitor then handles the unit's termination.
+                if (task_executor_ && is_receiver_down_or_broken_promise(error)) {
+                    reply.deliver(
+                        make_failed_task_result(caf::to_string(error), "CAF error"));
+                } else {
+                    reply.deliver(error);
+                }
+            });
+}
 
 caf::behavior SimulationUnit::make_behavior() {
     task_executor_ =
@@ -497,10 +607,41 @@ caf::behavior SimulationUnit::make_behavior() {
                                  std::to_string(task_executor_id_));
     }
     return {
-        // job_actor -> simulation_unit_actor: execute with the retained executor
+        [this](caf::get_atom, TaskId task_id, Task task,
+               std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
+               bool deliver_output_to_job) {
+            auto reply = self_->make_response_promise<TaskResult>();
+            fetch_inputs(task_id, std::move(task), std::move(inputs), deliver_output_to_job,
+                         reply);
+            return reply;
+        },
+        [this](core::fetch_output_atom, TaskId producer) -> caf::result<caf::config_value> {
+            const auto found = task_outputs_.find(producer);
+            if (found == task_outputs_.end()) {
+                return caf::make_error(caf::sec::invalid_argument,
+                                       "task output unavailable");
+            }
+            return found->second;
+        },
+        [this](core::release_output_atom, TaskId producer) {
+            task_outputs_.erase(producer);
+        },
         // Subprocess execution defers the response; execution exceptions fail the operation
-        [this](caf::get_atom, const Task& task) -> caf::result<TaskResult> {
+        [this](core::execute_task_atom, TaskId task_id, const Task& task,
+               const caf::actor& job_actor) -> caf::result<TaskResult> {
             try {
+                // Urgent shutdown can release the executor while this request is queued.
+                if (!task_executor_) {
+                    return caf::sec::request_receiver_down;
+                }
+                if (!task_executor_registry_->is_subprocess(task_executor_id_)) {
+                    // Schedule expiry directly in the job's mailbox. The clock runs
+                    // even if execute() blocks this unit or the job is in a callback.
+                    native_task_timeout_ =
+                        self_->mail(core::native_task_timeout_atom_v, task_id)
+                            .delay(task_request_timeout_)
+                            .send(job_actor);
+                }
                 return task_executor_->execute(task);
             } catch (const std::exception& exception) {
                 return make_failed_task_result(exception.what());
@@ -600,13 +741,22 @@ caf::behavior Job::make_behavior() {
                     return_worker_slot();
                 }
             },
+            [this](core::native_task_timeout_atom, TaskId task_id) {
+                // A timeout already in the mailbox can outlive its task. Each new
+                // task on this unit gets its own deadline.
+                if (!finishing_ && !task_records_[task_id]) {
+                    fail_unit(tasks_[task_id].unit_id_,
+                              caf::to_string(caf::make_error(caf::sec::request_timeout)));
+                    advance();
+                }
+            },
             // A whole-job deadline is final; it does not invoke controller policy
             [this](core::job_timeout_atom) {
                 if (finishing_) {
                     return;
                 }
                 for (std::size_t task_index = 0; task_index < tasks_.size(); ++task_index) {
-                    if (!task_results_[task_index]) {
+                    if (!task_records_[task_index]) {
                         record_task(task_index,
                                     make_failed_task_result(
                                         "configured job timeout expired", "Job timeout"));

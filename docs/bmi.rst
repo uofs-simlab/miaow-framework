@@ -100,15 +100,18 @@ The ``09_bmi_operations`` example initializes one heat model, queries its time, 
 Variable value access
 ^^^^^^^^^^^^^^^^^^^^^
 
-``job.add_task(unit, "get_value", variable_name)`` returns the complete variable as a flat ``caf::config_value::list`` in ``TaskResult::output_``. ``job.add_task(unit, "set_value", variable_name, values)`` copies a flat list into the variable and returns success without output. Scalars use one-element lists. Values follow the model's flattened ordering; no spatial mapping or unit conversion is performed.
+``job.add_task(...)`` returns a ``TaskId`` when the task is added. When the BMI executor runs ``get_value``, it places the complete variable in ``TaskResult::output_`` as a flat ``caf::config_value::list``. Scalars use one-element lists. The elements follow the model's flattened ordering and retain its units. The ``set_value`` operation copies the supplied list into the variable and produces no output on success.
 
-``job.add_task(unit, "get_value_at_indices", variable_name, indices)`` returns selected elements as a flat list in ``TaskResult::output_``. Supply ``indices`` as a ``std::vector<int>`` of zero-based indices in the model's flattened ordering. Result elements follow the supplied index order. The executor calls the model's ``GetValueAtIndices()``; it does not read the complete variable and slice it afterward. For models loaded through the dynamic Fortran backend, the bundled C interoperability bridge has unimplemented indexed-read entry points that return BMI failure; complete-variable reads remain available. Fortran models exposed through a C++ BMI wrapper use the C++ backend and are not subject to this bridge limitation.
+For ``get_value_at_indices``, pass a ``std::vector<int>`` of zero-based indices in the model's flattened ordering to ``job.add_task()``. The executor passes a pointer to the index data and the number of indices to the model's ``GetValueAtIndices()``. It places the selected elements in ``TaskResult::output_`` as a flat list in the supplied index order. For models loaded through the dynamic Fortran backend, the bundled C interoperability bridge returns BMI failure for indexed reads. Complete-variable reads remain available. Fortran models exposed through a C++ BMI wrapper use the C++ backend.
+
+For either read operation, a controller that needs the list calls ``job.request_output(id)`` before dispatch. Once the task succeeds, its completion callback can read the list with ``job.output(id)``. For example, the following requests the three selected elements for the controller.
 
 .. code-block:: cpp
 
    const miaow::TaskId selected = job.add_task(
        unit, updated, "get_value_at_indices", variable_name,
        std::vector<int>{3, 55, 107});
+   job.request_output(selected);
 
 BMI metadata selects a native ``float``, ``double``, or ``int`` buffer. Setters require CAF real elements for floating-point variables and CAF integer elements for integers. Reads represent floats exactly as doubles; writes to float variables apply normal rounding. Finite values outside the float range and integers outside the native int range are rejected. NaN and infinity are preserved.
 
@@ -190,6 +193,6 @@ The runner calls ``Update()`` repeatedly and fails the task if an update passes 
 Diagnostics and artifacts
 -------------------------
 
-When ``RuntimeOptions::output_root_`` or CLI ``--output_root`` is set, MIAOW writes ``<output_root>/run_<run_id>/job_<job_id>.json``. It contains a job summary, controller output, failure messages, artifact references, and a compact task profile with unit and operation tables. Numerical task outputs remain accessible in ``JobRecord::task_results_``. Failed subprocess logs are retained under ``<output_root>/run_<run_id>/logs/job_<job_id>/``. Model-output paths are controlled by the application or executor.
+When ``RuntimeOptions::output_root_`` or CLI ``--output_root`` is set, MIAOW writes ``<output_root>/run_<run_id>/job_<job_id>.json``. It contains a job summary, controller output, failure messages, artifact references, and a compact task profile with unit and operation tables. A controller can collect numerical values during execution and return selected values through ``JobRecord::output_``. Failed subprocess logs are retained under ``<output_root>/run_<run_id>/logs/job_<job_id>/``. Model-output paths are controlled by the application or executor.
 
 Scientific output files and their locations are controlled by the model's initialization configuration. BMI tasks produce no additional scientific output or resolved configuration files.

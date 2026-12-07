@@ -14,6 +14,7 @@
 
 #include "bmi_heat.hxx"
 #include "miaow.hpp"
+#include "task_output_observer.hpp"
 #include "miaow_bmi.hpp"
 #include <nlohmann/json.hpp>
 
@@ -190,7 +191,8 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
     job.add_task(unit, "run", model_config);
 
     // Rejected calls must preserve the active model and its current time
-    job.add_task(unit, "get_current_time");
+    const miaow::TaskId time_after_update = job.add_task(unit, "get_current_time");
+    job.request_output(time_after_update);
 
     // Finalization ends the session; another update must fail
     job.add_task(unit, "finalize");
@@ -198,19 +200,21 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
 
     // A fresh session starts at time zero and can be finalized normally
     job.add_task(unit, "initialize", model_config);
-    job.add_task(unit, "get_current_time");
+    const miaow::TaskId initial_time = job.add_task(unit, "get_current_time");
+    job.request_output(initial_time);
     job.add_task(unit, "finalize");
 }
 
 // Fail one model call, clean up the session, and verify recovery with a fresh model
-inline void setup_recovery(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
+inline void setup_recovery(miaow::Job& job, std::unique_ptr<JobController>& controller,
+                           miaow::TaskExecutorRegistry& registry,
                            const caf::config_value::dictionary& model_config,
                            const std::string& operation) {
     auto calls = std::make_shared<std::vector<ModelCalls>>();
     const miaow::TaskExecutorId throwing_bmi =
         registry.add<miaow::StaticBmiTaskExecutor<ThrowingBmiHeat>>(calls, operation);
     const miaow::SimulationUnitId unit = job.add_unit("throwing", throwing_bmi);
-    job.set_controller(std::make_unique<BmiFailureController>(calls));
+    controller = std::make_unique<BmiFailureController>(calls);
 
     // The first instance throws during initialization or the selected later call
     job.add_task(unit, "initialize", model_config);
@@ -230,7 +234,8 @@ inline void setup_recovery(miaow::Job& job, miaow::TaskExecutorRegistry& registr
     // this model, without retrying finalization of the first instance.
     job.add_task(unit, "initialize", model_config);
     job.add_task(unit, "update");
-    job.add_task(unit, "get_current_time");
+    const miaow::TaskId time_after_recovery = job.add_task(unit, "get_current_time");
+    job.request_output(time_after_recovery);
 }
 
 // Finalize each model after its last value task is recorded, including failed tasks
@@ -258,7 +263,8 @@ class BmiValuesController final : public miaow::JobController {
 };
 
 // Transfer double snapshots into C++ and Fortran models through every execution path
-inline void setup_values(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
+inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& controller,
+                         miaow::TaskExecutorRegistry& registry,
                          caf::config_value::dictionary model_config) {
     const std::string temperature = "plate_surface__temperature";
     const miaow::TaskExecutorId static_bmi =
@@ -275,6 +281,8 @@ inline void setup_values(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
     const miaow::TaskId written =
         job.add_task(source, initialized, "set_value", temperature, std::move(field));
     const miaow::TaskId snapshot = job.add_task(source, written, "get_value", temperature);
+
+    job.request_output(snapshot);
 
     // Reject a short buffer and block its consumer, then explicitly release the model
     const miaow::TaskId wrong_size =
@@ -297,11 +305,13 @@ inline void setup_values(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
                 job.add_task(unit, std::vector<miaow::TaskId>{ready, snapshot}, "set_value",
                              temperature, miaow::output_of(snapshot));
             miaow::TaskId last = job.add_task(unit, transferred, "get_value", temperature);
+            job.request_output(last);
             if (fortran) {
                 const std::string identification = "model__identification_number";
                 last = job.add_task(unit, last, "set_value", identification,
                                     caf::config_value::list{caf::config_value{42}});
                 last = job.add_task(unit, last, "get_value", identification);
+                job.request_output(last);
                 last = job.add_task(
                     unit, last, "set_value", identification,
                     caf::config_value::list{caf::config_value{
@@ -311,7 +321,7 @@ inline void setup_values(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
             terminal_task_ids.push_back(last);
         }
     }
-    job.set_controller(std::make_unique<BmiValuesController>(std::move(terminal_task_ids)));
+    controller = std::make_unique<BmiValuesController>(std::move(terminal_task_ids));
 }
 
 inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
@@ -335,11 +345,13 @@ inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& 
     }
     const miaow::TaskId executed =
         job.add_task(unit, cached, "sequence", miaow::output_of(cached), std::move(values));
+    job.request_output(executed);
     job.add_task(unit, executed, "finalize");
 }
 
-inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
-                           const nlohmann::json& config) {
+inline miaow::Job
+make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
+         std::map<TaskId, caf::config_value>* observed_outputs = nullptr) {
     // Resolve shared input defaults before selecting the test workflow
     const std::string operation = config.value("operation", "unknown");
     const std::string scenario = config.value("scenario", "dispatch");
@@ -349,18 +361,24 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
     model_config.insert("init_config", init_config);
 
     miaow::Job job;
+    std::unique_ptr<JobController> controller = std::make_unique<JobController>();
     if (scenario == "values") {
-        setup_values(job, registry, model_config);
+        setup_values(job, controller, registry, model_config);
     } else if (scenario == "cached_sequence") {
         setup_cached_sequence(job, registry, model_config);
     } else if (scenario == "failure_recovery") {
-        setup_recovery(job, registry, model_config, operation);
+        setup_recovery(job, controller, registry, model_config, operation);
     } else if (scenario == "static_lifecycle" || scenario == "dynamic_lifecycle") {
         setup_lifecycle(job, registry, config, model_config);
     } else {
         setup_dispatch(job, registry, model_config, operation);
     }
 
+    if (observed_outputs) {
+        controller =
+            std::make_unique<TaskOutputObserver>(std::move(controller), *observed_outputs);
+    }
+    job.set_controller(std::move(controller));
     return job;
 }
 

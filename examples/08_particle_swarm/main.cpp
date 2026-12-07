@@ -170,7 +170,9 @@ class ParticleSwarmController final : public miaow::JobController {
 
             const miaow::SimulationUnitId unit =
                 job.add_unit("particle_" + std::to_string(id), objective_);
-            job.add_task(unit, "evaluate", particle.position[0], particle.position[1]);
+            const miaow::TaskId evaluation =
+                job.add_task(unit, "evaluate", particle.position[0], particle.position[1]);
+            job.request_output(evaluation);
             ++submitted_;
         }
     }
@@ -186,7 +188,7 @@ class ParticleSwarmController final : public miaow::JobController {
         // Collect the particles whose results can now update the optimizer
         std::vector<std::size_t> particles_to_update;
         for (miaow::TaskId task_id : completed_task_ids) {
-            const miaow::TaskResult& result = *job.result(task_id);
+            const miaow::TaskRecord& result = *job.record(task_id);
             // A failed evaluation cannot update the optimizer; propagate it as a job error
             if (result.status_ != miaow::TaskStatus::succeeded) {
                 throw std::runtime_error("Particle evaluation failed: " + result.message_);
@@ -198,7 +200,7 @@ class ParticleSwarmController final : public miaow::JobController {
 
             // Only one evaluation per particle is outstanding, so its stored position
             // still matches this value. Retain the personal best when the result improves.
-            const double value = caf::get<caf::config_value::real>(result.output_);
+            const double value = caf::get<caf::config_value::real>(job.output(task_id));
             evaluations_.emplace_back(caf::config_value::list{
                 caf::config_value{static_cast<std::int64_t>(task_id)},
                 caf::config_value{value}});
@@ -231,8 +233,10 @@ class ParticleSwarmController final : public miaow::JobController {
             update_particle(id, global_best);
 
             // Evaluate the new position using the same particle unit
-            job.add_task(static_cast<miaow::SimulationUnitId>(id), "evaluate",
-                         swarm_[id].position[0], swarm_[id].position[1]);
+            const miaow::TaskId evaluation =
+                job.add_task(static_cast<miaow::SimulationUnitId>(id), "evaluate",
+                             swarm_[id].position[0], swarm_[id].position[1]);
+            job.request_output(evaluation);
             ++submitted_;
         }
 
@@ -382,19 +386,21 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
 
-            // Summarize convergence directly from the completed task results
-            std::cout << name << ": " << job_record.task_results_.size()
+            // Each evaluation row returned by the controller holds the task ID and
+            // objective value. Report the smallest objective value across all rows.
+            std::cout << name << ": " << job_record.task_records_.size()
                       << " evaluations in " << job_record.run_time_.count() << " s";
-            if (!job_record.task_results_.empty()) {
-                const auto best = std::min_element(
-                    job_record.task_results_.begin(), job_record.task_results_.end(),
-                    [](const std::optional<miaow::TaskResult>& a,
-                       const std::optional<miaow::TaskResult>& b) {
-                        return caf::get<caf::config_value::real>(a->output_) <
-                               caf::get<caf::config_value::real>(b->output_);
-                    });
-                std::cout << "; best = "
-                          << caf::get<caf::config_value::real>((*best)->output_);
+            const auto& output =
+                caf::get<caf::config_value::dictionary>(job_record.output_);
+            const auto& evaluations =
+                caf::get<caf::config_value::list>(output, "evaluations");
+            if (!evaluations.empty()) {
+                double best = std::numeric_limits<double>::infinity();
+                for (const auto& row : evaluations) {
+                    best = std::min(best, caf::get<double>(
+                                              caf::get<caf::config_value::list>(row)[1]));
+                }
+                std::cout << "; best = " << best;
             }
             std::cout << '\n';
 

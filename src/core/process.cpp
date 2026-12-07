@@ -461,9 +461,8 @@ void SubprocessState::handle_worker_termination(SubprocessLaunchId launch_id,
     }
 }
 
-// Deliver one operation result from the unit to its waiting job actor
+// Return the child operation to the simulation unit so it can retain the output
 void SubprocessState::complete_task_response(TaskResult task_result) {
-    // simulation_unit_actor -> job_actor: deliver the retained task response
     response_promise_.deliver(std::move(task_result));
     active_task_.reset();
     result_waiting_for_stop_.reset();
@@ -473,9 +472,9 @@ void SubprocessState::complete_task_response(TaskResult task_result) {
 void SubprocessState::finish_stop(std::optional<int> wait_status) {
     // Complete failure diagnostics after the child process has been reaped
     if (result_waiting_for_stop_.has_value() && paths_.has_value() &&
-        result_waiting_for_stop_->status_ == TaskStatus::failed) {
-        result_waiting_for_stop_->message_ =
-            format_subprocess_failure(result_waiting_for_stop_->message_, *paths_,
+        result_waiting_for_stop_->record_.status_ == TaskStatus::failed) {
+        result_waiting_for_stop_->record_.message_ =
+            format_subprocess_failure(result_waiting_for_stop_->record_.message_, *paths_,
                                       wait_status);
     }
 
@@ -499,7 +498,7 @@ void SubprocessState::finish_stop(std::optional<int> wait_status) {
     if (result_waiting_for_stop_.has_value()) {
         if (context_failed_) {
             reason = caf::make_error(caf::sec::request_receiver_down,
-                                     result_waiting_for_stop_->message_);
+                                     result_waiting_for_stop_->record_.message_);
             if (response_promise_.pending()) {
                 response_promise_.deliver(reason);
             }
@@ -563,11 +562,12 @@ void SubprocessState::handle_task_result(SubprocessLaunchId launch_id,
         return;
     }
 
-    if (task_result.status_ == TaskStatus::failed) {
+    if (task_result.record_.status_ == TaskStatus::failed) {
         keep_logs_ = true;
         if (paths_) {
-            task_result.message_ =
-                format_subprocess_failure(task_result.message_, *paths_, std::nullopt);
+            task_result.record_.message_ =
+                format_subprocess_failure(task_result.record_.message_, *paths_,
+                                          std::nullopt);
         }
     }
     phase_ = SubprocessPhase::idle;
@@ -689,7 +689,7 @@ caf::result<TaskResult> SubprocessState::execute(const Task& task) {
                                "subprocess unit is busy or shutting down");
     }
 
-    // Retain the job actor request while the asynchronous lifecycle continues
+    // Retain the execution request while the child starts or runs its operation
     response_promise_ = owner_->make_response_promise<TaskResult>();
     active_task_ = task;
 

@@ -401,9 +401,9 @@ if(PROJECT_IS_TOP_LEVEL)
 
     if(miaow_examples_to_build)
         # Share the C++ heat model source between the static and dynamic BMI examples
-        set(miaow_cpp_heat_model_subdir "bmi-example-cxx-tristanmontoya")
-        set(miaow_cpp_heat_model_repository "https://github.com/tristanmontoya/bmi-example-cxx.git")
-        set(miaow_cpp_heat_model_revision "ad01de2c95ab7dc700bc82f03e751c9bd396d3e2")
+        set(miaow_cpp_heat_model_subdir "bmi-example-cxx-f65bb9b4")
+        set(miaow_cpp_heat_model_repository "https://github.com/csdms/bmi-example-cxx.git")
+        set(miaow_cpp_heat_model_revision "f65bb9b4be7c65cc2d5572f2c39d01b875c1a269")
         include(cmake/miaow_example.cmake)
         foreach(miaow_example IN LISTS miaow_examples_to_build)
             add_subdirectory("examples/${miaow_example}")
