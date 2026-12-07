@@ -403,7 +403,7 @@ The initialization and finalization failure cases use a custom exception in the 
 Simulation unit lifecycle driver
 """"""""""""""""""""""""""""""""
 
-These cases use ``tests/simulation_unit_lifecycle.hpp``.
+These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cases, a second unit queues a sum that adds 10 to the target unit's final counter value of 2. The controller requests removal twice, then tries to add another increment to the target and the same sum to the second unit. The job rejects both submissions. The second unit keeps its ID and counter state.
 
 .. list-table::
    :header-rows: 1
@@ -416,18 +416,23 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
    * - `miaow_simulation_unit_removal_with_queued_work`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Queues work, removes the target unit, and continues work on another unit.
-     - With one worker slot and asynchronous callbacks, accepted target work drains, new work is rejected, repeated removal is harmless, every task is reported once, and the other unit retains its ID and state.
+       Runs the removal case with one worker slot and asynchronous callbacks.
+     - The accepted sum returns 12. Each task is reported once with no unit failures.
    * - `miaow_simulation_unit_removal_with_queued_work_concurrent`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Queues work, removes the target unit, and continues work on another unit.
-     - With two worker slots and asynchronous callbacks, accepted target work drains, new work is rejected, repeated removal is harmless, every task is reported once, and the other unit retains its ID and state.
+       Runs the removal case with two worker slots and asynchronous callbacks.
+     - The accepted sum returns 12. Each task is reported once with no unit failures.
    * - `miaow_simulation_unit_removal_with_queued_work_batch_synchronous`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Queues work, removes the target unit, and continues work on another unit.
-     - With one worker slot and batch-synchronous callbacks, one callback reports all four tasks with no unit failures; accepted work drains, new work is rejected, and the other unit retains its ID and state.
+       Runs the removal case with one worker slot and batch-synchronous callbacks.
+     - The accepted sum returns 12. One callback reports all five tasks with no unit failures.
+   * - `miaow_simulation_unit_removal_with_queued_work_batch_synchronous_concurrent`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Runs the removal case with two worker slots and batch-synchronous callbacks.
+     - The accepted sum returns 12. One callback reports all five tasks with no unit failures.
    * - `miaow_simulation_unit_replacement_after_failure`_
      - `simulation_unit_lifecycle.hpp`_
 
@@ -453,6 +458,11 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
 
        Sends one task's output to two consumers and schedules its release with ``release_after()``.
      - Both consumers receive the original value. The controller reads it in the last consumer's completion callback and returns it in ``JobRecord::output_``. At finalization, ``job.output(producer)`` is null and the producer's ``TaskRecord`` retains its success status.
+   * - `miaow_simulation_unit_release_after_first_consumer`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Queues two consumers of the same output with one worker slot and asynchronous callbacks. The second depends on the first. The job schedules release with ``release_after(producer, first)``.
+     - The first consumer returns 1. The second fails before dispatch with a dependency error reporting that the output was released. At finalization, ``job.output(producer)`` is null.
    * - `miaow_simulation_unit_executor_reports_receiver_down`_
      - `simulation_unit_lifecycle.hpp`_
 
@@ -531,6 +541,7 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
 .. _miaow_simulation_unit_removal_with_queued_work: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work.json
 .. _simulation_unit_lifecycle.hpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/simulation_unit_lifecycle.hpp
 .. _miaow_simulation_unit_release_after: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_release_after.json
+.. _miaow_simulation_unit_release_after_first_consumer: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_release_after_first_consumer.json
 .. _miaow_simulation_unit_executor_reports_receiver_down: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_executor_reports_receiver_down.json
 .. _miaow_subprocess_launch_failure: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_launch_failure.json
 .. _subprocess_shutdown_worker.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/subprocess_shutdown_worker.cpp
@@ -538,6 +549,7 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``.
 .. _miaow_subprocess_shutdown_grace_expired: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_grace_expired.json
 .. _miaow_simulation_unit_removal_with_queued_work_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work_concurrent.json
 .. _miaow_simulation_unit_removal_with_queued_work_batch_synchronous: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work_batch_synchronous.json
+.. _miaow_simulation_unit_removal_with_queued_work_batch_synchronous_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work_batch_synchronous_concurrent.json
 .. _miaow_simulation_unit_replacement_after_failure: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_replacement_after_failure.json
 .. _miaow_simulation_unit_replacement_after_failure_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_replacement_after_failure_concurrent.json
 .. _miaow_simulation_unit_replacement_after_failure_batch_synchronous: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_replacement_after_failure_batch_synchronous.json

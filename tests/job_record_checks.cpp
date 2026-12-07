@@ -402,6 +402,14 @@ BOOST_FIXTURE_TEST_CASE(simulation_unit_release_after, JobRecordChecker) {
     BOOST_TEST(caf::get<std::int64_t>(outputs.at(2)) == 1);
 }
 
+BOOST_FIXTURE_TEST_CASE(simulation_unit_release_after_first_consumer, JobRecordChecker) {
+    BOOST_TEST(caf::get<std::int64_t>(outputs.at(1)) == 1);
+    BOOST_TEST((result(2).status_ == miaow::TaskStatus::failed));
+    BOOST_TEST(result(2).message_ == "Dependency error: output of task 0 was released");
+    BOOST_TEST(!dispatched(2));
+    BOOST_TEST(miaow::to_json(outputs.at(0)).is_null());
+}
+
 BOOST_FIXTURE_TEST_CASE(simulation_unit_executor_reports_receiver_down, JobRecordChecker) {
     BOOST_TEST((result(0).status_ == miaow::TaskStatus::failed));
     BOOST_TEST((result(1).status_ == miaow::TaskStatus::succeeded));
@@ -489,13 +497,13 @@ BOOST_FIXTURE_TEST_CASE(bmi_repeated_run, JobRecordChecker) {
 BOOST_FIXTURE_TEST_CASE(simulation_unit_removal_with_queued_work, JobRecordChecker) {
     check_successful_tasks();
     check_lifecycle_observations(0);
-    BOOST_REQUIRE_EQUAL(record.task_records_.size(), 4);
-    const std::array expected_counts{1, 2, 1, 2};
+    BOOST_REQUIRE_EQUAL(record.task_records_.size(), 5);
+    const std::array expected_outputs{1, 2, 1, 12, 2};
     for (std::size_t id = 0; id < record.task_records_.size(); ++id) {
-        BOOST_TEST(caf::get<std::int64_t>(outputs.at(id)) == expected_counts.at(id));
+        BOOST_TEST(caf::get<std::int64_t>(outputs.at(id)) == expected_outputs.at(id));
     }
     BOOST_TEST(unit_id(0) == unit_id(1));
-    BOOST_TEST(unit_id(2) == unit_id(3));
+    BOOST_TEST(unit_id(2) == unit_id(4));
     BOOST_TEST(unit_id(0) != unit_id(2));
 }
 

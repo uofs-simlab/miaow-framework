@@ -17,6 +17,14 @@
 
 namespace miaow {
 
+namespace {
+
+bool is_receiver_down_or_broken_promise(const caf::error& error) {
+    return error == caf::sec::request_receiver_down || error == caf::sec::broken_promise;
+}
+
+} // namespace
+
 // Release execution resources while retaining the unit's identity
 void Job::shutdown_unit(std::size_t unit_index) {
     UnitBinding& unit = units_[unit_index];
@@ -469,8 +477,7 @@ void Job::dispatch_tasks() {
                     if (finishing_ || task_records_[task_index]) {
                         return;
                     }
-                    if (error == caf::sec::request_receiver_down ||
-                        error == caf::sec::broken_promise) {
+                    if (is_receiver_down_or_broken_promise(error)) {
                         // A unit can stop before replying to the job. Its termination
                         // monitor reports the cause and fails the unit's queued work.
                         return;
@@ -583,8 +590,7 @@ void SimulationUnit::execute_task(TaskId task_id, Task task, bool deliver_output
                 // produces broken_promise. While the unit has its executor, either
                 // error fails only this task. Shutdown clears the executor, and the
                 // job's monitor then handles the unit's termination.
-                if (task_executor_ && (error == caf::sec::request_receiver_down ||
-                                       error == caf::sec::broken_promise)) {
+                if (task_executor_ && is_receiver_down_or_broken_promise(error)) {
                     reply.deliver(
                         make_failed_task_result(caf::to_string(error), "CAF error"));
                 } else {

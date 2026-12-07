@@ -61,10 +61,10 @@ class CounterTaskExecutor final : public miaow::TaskExecutor {
     std::int64_t value_{0};
 };
 
-// Probe whether removal or unit failure immediately closes the unit to new work
-inline bool rejects_new_task(miaow::Job& job, miaow::SimulationUnitId unit) {
+// Check whether task admission reports std::invalid_argument
+inline bool rejects_new_task(miaow::Job& job, miaow::Task task) {
     try {
-        job.add_task(unit, "increment");
+        job.add_task(std::move(task));
     } catch (const std::invalid_argument&) {
         return true;
     }
@@ -101,12 +101,9 @@ class DependencyController final : public miaow::JobController {
 
         // Forward dependencies and undeclared output producers must fail before admission
         const auto require_rejection = [&job](miaow::Task task) {
-            try {
-                job.add_task(std::move(task));
-            } catch (const std::invalid_argument&) {
-                return;
+            if (!rejects_new_task(job, std::move(task))) {
+                throw std::runtime_error("invalid task dependency was accepted");
             }
-            throw std::runtime_error("invalid task dependency was accepted");
         };
         require_rejection(miaow::Task{first_, root + 1, "increment"});
         require_rejection(miaow::Task{second_, "sum", miaow::output_of(root), 9});
@@ -224,23 +221,32 @@ class RemovalController final : public miaow::JobController {
         const miaow::TaskId first_other_increment = job.add_task(other, "increment");
         job.request_output(first_other_increment);
 
+        // The other unit needs the final target output after the target's own work drains
+        const miaow::Task sum{other, second_target_increment, "sum",
+                              miaow::output_of(second_target_increment), 10};
+        const miaow::TaskId accepted_sum = job.add_task(sum);
+        job.request_output(accepted_sum);
+
         // Repeated removal must be harmless and reject new work while accepted work drains
         job.remove_unit(target);
         job.remove_unit(target);
-        rejected_closed_unit_ = rejects_new_task(job, target);
+        rejected_closed_unit_ = rejects_new_task(job, {target, "increment"});
+        if (!rejects_new_task(job, sum)) {
+            throw std::runtime_error("output reference to a closing unit was accepted");
+        }
 
-        // Task 3 checks that the other unit ID remains usable and its counter continues
+        // Task 4 checks that the other unit ID remains usable and its counter continues
         const miaow::TaskId second_other_increment = job.add_task(other, "increment");
         job.request_output(second_other_increment);
     }
 
-    // Record delivery groups; batch policy must report all four tasks in one callback
+    // Record delivery groups; batch policy must report all five tasks in one callback
     void callback(miaow::Job&, std::span<const miaow::TaskId> completed_task_ids,
                   std::span<const miaow::UnitFailure> failed_units) override {
         callbacks_.push_back(describe_callback(completed_task_ids, failed_units));
     }
 
-    // Save admission and delivery observations alongside the four successful task records
+    // Save admission and delivery observations alongside the successful task records
     caf::config_value finalize() override {
         caf::config_value::dictionary output{{"rejected_closed_unit",
                                               caf::config_value{rejected_closed_unit_}},
@@ -297,7 +303,7 @@ class ReplacementController final : public miaow::JobController {
                 ++failed_tasks_reported_with_unit_failure_;
             }
         }
-        rejected_closed_unit_ = rejects_new_task(job, target_);
+        rejected_closed_unit_ = rejects_new_task(job, {target_, "increment"});
 
         // Reuse the label with a new unit ID while preserving the other unit's identity
         job.remove_unit(target_);
@@ -384,7 +390,7 @@ class SubprocessShutdownController final : public miaow::JobController {
             }
         }
         if (!failed_units.empty()) {
-            rejected_closed_unit_ = rejects_new_task(job, target_);
+            rejected_closed_unit_ = rejects_new_task(job, {target_, "increment"});
 
             // Only the owning parent can verify that the child was already reaped
             int wait_status = 0;
@@ -440,7 +446,8 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
     std::unique_ptr<JobController> controller;
     if (scenario_name == "task_dependencies") {
         controller = std::make_unique<DependencyController>(counter, policy);
-    } else if (scenario_name == "release_after") {
+    } else if (scenario_name == "release_after" ||
+               scenario_name == "release_after_first_consumer") {
         const miaow::SimulationUnitId producer_unit = job.add_unit("producer", counter);
         const miaow::SimulationUnitId consumer_unit = job.add_unit("consumer", counter);
         const miaow::TaskId producer = job.add_task(producer_unit, "increment");
@@ -452,8 +459,13 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
         for (TaskId id : {producer, first, second}) {
             job.request_output(id);
         }
-        job.release_after(producer, std::vector<miaow::TaskId>{first, second});
-        controller = std::make_unique<ReleaseAfterController>(producer, second);
+        if (scenario_name == "release_after_first_consumer") {
+            job.release_after(producer, first);
+            controller = std::make_unique<miaow::JobController>(policy);
+        } else {
+            job.release_after(producer, std::vector<miaow::TaskId>{first, second});
+            controller = std::make_unique<ReleaseAfterController>(producer, second);
+        }
     } else if (scenario_name == "executor_reports_receiver_down") {
         const miaow::SimulationUnitId unit = job.add_unit("counter", counter);
         job.add_task(unit, "report_receiver_down");

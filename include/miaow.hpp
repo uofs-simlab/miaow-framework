@@ -783,9 +783,9 @@ class Job {
     /// or duplicates a label of a unit accepting work.
     SimulationUnitId add_unit(std::string feature_id, TaskExecutorId executor_id);
 
-    /// From a controller method on a running job, close the unit to new tasks and new
-    /// references to its outputs. Destroy it after its accepted tasks and their
-    /// accepted output consumers have finished or failed.
+    /// Call from JobController::initialize() or JobController::callback() to close the
+    /// unit to new tasks and new references to its outputs. Destroy it after its
+    /// accepted tasks and their accepted output consumers have finished or failed.
     void remove_unit(SimulationUnitId unit_id);
 
     /// Append a task before submission or during a controller hook
@@ -810,8 +810,9 @@ class Job {
     /// or explicitly null output reads as null. An invalid task ID throws.
     const caf::config_value& output(TaskId task_id) const;
 
-    /// During a controller method, release a completed task's arguments, dependencies,
-    /// output references, and collected value. Repeated release is harmless.
+    /// Release a completed task's arguments, dependencies, output references, and
+    /// collected value. Call from JobController::callback() once the task has a
+    /// completion record. Repeated release is harmless.
     /// Queued tasks that require the released output fail. Already dispatched consumers
     /// retain access to the producer's value until they finish fetching and executing.
     /// New references to the output are rejected. Completion-only dependencies remain

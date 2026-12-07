@@ -27,10 +27,6 @@ include("${PROJECT_SOURCE_DIR}/cmake/miaow_example.cmake")
 foreach(scenario removal_with_queued_work replacement_after_failure task_dependencies)
     foreach(variant IN ITEMS "" "_concurrent" "_batch_synchronous"
             "_batch_synchronous_concurrent")
-        if(scenario STREQUAL "removal_with_queued_work" AND
-                variant STREQUAL "_batch_synchronous_concurrent")
-            continue()
-        endif()
         miaow_add_example_test(
             TEST_NAME miaow_simulation_unit_${scenario}${variant}
             EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
@@ -40,12 +36,14 @@ foreach(scenario removal_with_queued_work replacement_after_failure task_depende
     endforeach()
 endforeach()
 
-miaow_add_example_test(
-    TEST_NAME miaow_simulation_unit_release_after
-    EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
-    REGRESSION simulation_unit_release_after
-    CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/unit_release_after.json"
-)
+foreach(scenario release_after release_after_first_consumer)
+    miaow_add_example_test(
+        TEST_NAME miaow_simulation_unit_${scenario}
+        EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
+        REGRESSION simulation_unit_${scenario}
+        CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/unit_${scenario}.json"
+    )
+endforeach()
 miaow_add_example_test(
     TEST_NAME miaow_simulation_unit_executor_reports_receiver_down
     EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
