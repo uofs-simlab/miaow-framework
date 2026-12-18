@@ -291,7 +291,7 @@ std::string format_subprocess_failure(const std::string& message,
 // Configure descriptor inheritance atomically with process creation.
 int spawn_worker_process(pid_t& pid, const char* executable,
                          posix_spawn_file_actions_t& actions, char* const argv[]) {
-#if defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+#ifdef __APPLE__
     posix_spawnattr_t attributes;
     int error = posix_spawnattr_init(&attributes);
     if (error != 0) {
@@ -309,12 +309,10 @@ int spawn_worker_process(pid_t& pid, const char* executable,
     posix_spawnattr_destroy(&attributes);
     return error;
 #else
-#ifdef MIAOW_HAS_SPAWN_CLOSEFROM
     const int error = posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
     if (error != 0) {
         return error;
     }
-#endif
     return ::posix_spawn(&pid, executable, &actions, nullptr, argv, ::environ);
 #endif
 }
