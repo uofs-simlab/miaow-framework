@@ -287,6 +287,38 @@ std::string format_subprocess_failure(const std::string& message,
     return failure_message;
 }
 
+// Model files open in the parent may carry HDF5 locks throughout another trial.
+// Configure descriptor inheritance atomically with process creation.
+int spawn_worker_process(pid_t& pid, const char* executable,
+                         posix_spawn_file_actions_t& actions, char* const argv[]) {
+#if defined(POSIX_SPAWN_CLOEXEC_DEFAULT)
+    posix_spawnattr_t attributes;
+    int error = posix_spawnattr_init(&attributes);
+    if (error != 0) {
+        return error;
+    }
+    error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+    // Preserve stdin if the caller would normally pass it through exec.
+    const int stdin_flags = fcntl(STDIN_FILENO, F_GETFD);
+    if (error == 0 && stdin_flags >= 0 && !(stdin_flags & FD_CLOEXEC)) {
+        error = posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO);
+    }
+    if (error == 0) {
+        error = ::posix_spawn(&pid, executable, &actions, &attributes, argv, ::environ);
+    }
+    posix_spawnattr_destroy(&attributes);
+    return error;
+#else
+#ifdef MIAOW_HAS_SPAWN_CLOSEFROM
+    const int error = posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
+    if (error != 0) {
+        return error;
+    }
+#endif
+    return ::posix_spawn(&pid, executable, &actions, nullptr, argv, ::environ);
+#endif
+}
+
 pid_t spawn_subprocess_worker(const std::string& executable,
                               std::uint16_t subprocess_registration_port,
                               SubprocessLaunchId launch_id,
@@ -342,8 +374,8 @@ pid_t spawn_subprocess_worker(const std::string& executable,
 
     // posix_spawn returns only after creating the child or reporting a launch error
     pid_t subprocess_pid = -1;
-    error_number = ::posix_spawn(&subprocess_pid, executable.c_str(), &file_actions,
-                                 nullptr, argument_pointers.data(), ::environ);
+    error_number = spawn_worker_process(subprocess_pid, executable.c_str(), file_actions,
+                                        argument_pointers.data());
     const int destroy_error = posix_spawn_file_actions_destroy(&file_actions);
     if (error_number != 0) {
         throw std::system_error(error_number, std::generic_category(),

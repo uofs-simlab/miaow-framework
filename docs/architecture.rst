@@ -224,6 +224,8 @@ Registering an executable with ``TaskExecutorRegistry::add_subprocess()`` select
 
 By default, each child's CAF actor system uses one scheduler thread with the ``sharing`` policy, which sleeps while idle. To override those settings for the children created from a registration, use ``add_subprocess(executable, "stealing", 2)`` or supply another supported policy and positive thread count. The child's model handler still executes its tasks serially.
 
+On macOS and systems with ``posix_spawn_file_actions_addclosefrom_np`` (including glibc 2.34 and newer), only standard streams pass from the parent to the worker. An unrelated trial can then close its NetCDF or HDF5 files and release their file locks while workers remain alive. On other systems, files opened by application code or its libraries require close-on-exec to prevent inheritance.
+
 Each child writes stdout and stderr to ``unit_<unit_id>_stdout.log`` and ``unit_<unit_id>_stderr.log``, using the job's unit ID. The same files capture output across all tasks executed by that child.
 
 ``SubprocessState`` manages the child's launch, communication, and termination inside the unit actor. The unit actor can process messages while waiting for the child; it does not block a parent scheduler thread for the duration of the computation.

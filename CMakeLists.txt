@@ -245,6 +245,15 @@ target_include_directories(miaow
 )
 target_compile_features(miaow PUBLIC cxx_std_20)
 
+# Close inherited model files in the child during posix_spawn when libc supports it
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h"
+    MIAOW_HAS_SPAWN_CLOSEFROM)
+if(MIAOW_HAS_SPAWN_CLOSEFROM)
+    set_source_files_properties(src/core/process.cpp PROPERTIES
+        COMPILE_DEFINITIONS MIAOW_HAS_SPAWN_CLOSEFROM)
+endif()
+
 if(NOT MIAOW_CAF_CORE_TARGET OR NOT MIAOW_CAF_IO_TARGET)
     message(FATAL_ERROR
         "CAF targets not available. Ensure CAF is installed with core/io modules.")
