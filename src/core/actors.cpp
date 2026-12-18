@@ -438,9 +438,7 @@ void Job::dispatch_tasks() {
             caf::actor simulation_unit_actor =
                 self_->spawn(caf::actor_from_state<SimulationUnit>, unit.task_executor_id_,
                              task_executor_registry_, subprocess_registration_actor_,
-                             subprocess_registration_port_,
-                             runtime_options_.task_request_timeout_,
-                             runtime_options_.subprocess_shutdown_grace_period_,
+                             subprocess_registration_port_, runtime_options_,
                              log_directory);
             self_->monitor(simulation_unit_actor,
                            [this, unit_index](const caf::error& reason) {
@@ -509,15 +507,13 @@ SimulationUnit::SimulationUnit(
     caf::event_based_actor* self, TaskExecutorId executor_id,
     std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
     caf::actor subprocess_registration_actor, std::uint16_t subprocess_registration_port,
-    std::chrono::milliseconds task_request_timeout,
-    std::chrono::milliseconds subprocess_shutdown_grace_period, std::string log_directory)
+    const RuntimeOptions& runtime_options, std::string log_directory)
     : task_executor_registry_(std::move(task_executor_registry)),
       subprocess_state_(std::make_unique<core::SubprocessState>(
           self, std::move(subprocess_registration_actor), subprocess_registration_port,
-          task_request_timeout, subprocess_shutdown_grace_period,
-          std::move(log_directory))),
+          runtime_options, std::move(log_directory))),
       task_executor_id_(executor_id), self_(self),
-      task_request_timeout_(task_request_timeout) {}
+      task_request_timeout_(runtime_options.task_request_timeout_) {}
 
 void SimulationUnit::fetch_inputs(
     TaskId task_id, Task task,

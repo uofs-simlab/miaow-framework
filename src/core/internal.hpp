@@ -83,9 +83,6 @@ inline bool is_scheduler_policy(std::string_view policy) {
     return policy == "sharing" || policy == "stealing";
 }
 
-// Address used for communication between parent and subprocesses on the same machine
-inline constexpr const char* subprocess_registration_host = "127.0.0.1";
-
 // Prefix used to identify failures from the subprocess execution path
 inline constexpr const char* subprocess_error_prefix = "Subprocess error";
 
@@ -133,9 +130,7 @@ class SubprocessState {
     // Retain the owning actor, registration endpoint, and task and shutdown limits
     SubprocessState(caf::event_based_actor* owner, caf::actor subprocess_registration_actor,
                     std::uint16_t subprocess_registration_port,
-                    std::chrono::milliseconds task_request_timeout,
-                    std::chrono::milliseconds shutdown_grace_period,
-                    std::string log_directory);
+                    const RuntimeOptions& runtime_options, std::string log_directory);
 
     // Final cleanup fallback when actor-driven termination and reaping cannot finish
     ~SubprocessState();
@@ -169,6 +164,9 @@ class SubprocessState {
     // Convert a lifecycle error into a failed task result and begin cleanup
     void fail_task(const std::string& message);
 
+    // Force direct child exit or request cancellation through the launcher
+    void terminate_child();
+
     // Request orderly child exit when possible and begin non-blocking exit polling
     void begin_stop();
 
@@ -196,7 +194,10 @@ class SubprocessState {
     // Runtime-local registrar used for launch ID reservation and child registration
     const caf::actor subprocess_registration_actor_;
 
-    // Loopback port passed directly to each child subprocess
+    // Parent endpoint and launch deadline passed to each subprocess
+    const std::string registration_host_;
+    const std::chrono::milliseconds startup_timeout_;
+
     const std::uint16_t subprocess_registration_port_;
 
     // Maximum duration of the asynchronous task request sent to the child actor
@@ -228,7 +229,10 @@ class SubprocessState {
     // Exact POSIX child owned and reaped only by this simulation_unit_actor
     std::optional<pid_t> subprocess_pid_;
 
-    // Fixed deadline while awaiting orderly child exit; cleared after forced termination
+    // A launcher gets one SIGTERM to forward before the final SIGKILL deadline.
+    bool launcher_termination_requested_{false};
+
+    // Deadline for the current stage of child shutdown
     std::optional<std::chrono::steady_clock::time_point> shutdown_deadline_;
 
     // CAF proxy for the worker actor running in the child identified by subprocess_pid_

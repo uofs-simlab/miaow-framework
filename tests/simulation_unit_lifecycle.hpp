@@ -485,18 +485,38 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
         const miaow::TaskId independent_increment = job.add_task(independent, "increment");
         job.request_output(independent_increment);
         controller = std::make_unique<SubprocessLaunchFailureController>(policy);
-    } else if (scenario_name == "subprocess_shutdown") {
+    } else if (scenario_name == "subprocess_startup_timeout") {
+        // Stand in for a launcher waiting for a scheduler allocation.
+        const miaow::TaskExecutorId subprocess =
+            registry.add_subprocess(MIAOW_SUBPROCESS_SHUTDOWN_WORKER_PATH, "sharing", 1,
+                                    {"/bin/sh", "-c", "exec sleep 30"});
+        job.add_task(job.add_unit("waiting", subprocess), "configure");
+        controller = std::make_unique<SubprocessLaunchFailureController>(policy);
+    } else if (scenario_name == "subprocess_launcher" ||
+               scenario_name == "subprocess_shutdown") {
         caf::config_value::dictionary worker_config{
             {"output_directory", caf::config_value{(output_root / "shutdown").string()}},
             {"execution_delay_ms",
              caf::config_value{config.value<std::int64_t>("execution_delay_ms", 1500)}},
             {"cleanup_delay_ms",
              caf::config_value{config.value<std::int64_t>("cleanup_delay_ms", 100)}}};
-        const miaow::TaskExecutorId subprocess =
-            registry.add_subprocess(MIAOW_SUBPROCESS_SHUTDOWN_WORKER_PATH);
-        controller =
-            std::make_unique<SubprocessShutdownController>(subprocess, counter, policy,
-                                                           std::move(worker_config));
+        if (scenario_name == "subprocess_launcher") {
+            // exec preserves the launcher's PID when it starts the worker.
+            const miaow::TaskExecutorId subprocess =
+                registry.add_subprocess(MIAOW_SUBPROCESS_SHUTDOWN_WORKER_PATH, "sharing", 1,
+                                        {"/bin/sh", "-c", R"(echo $$ > "$0" && exec "$@")",
+                                         (output_root / "launcher pid").string()});
+            const miaow::SimulationUnitId unit = job.add_unit("launched", subprocess);
+            const miaow::TaskId configure = job.add_task(unit, "configure", worker_config);
+            job.request_output(configure);
+            controller = std::make_unique<miaow::JobController>(policy);
+        } else {
+            const miaow::TaskExecutorId subprocess =
+                registry.add_subprocess(MIAOW_SUBPROCESS_SHUTDOWN_WORKER_PATH);
+            controller =
+                std::make_unique<SubprocessShutdownController>(subprocess, counter, policy,
+                                                               std::move(worker_config));
+        }
     } else {
         throw std::invalid_argument("unknown unit lifecycle scenario: " + scenario_name);
     }

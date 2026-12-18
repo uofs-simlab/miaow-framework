@@ -14,7 +14,7 @@ A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, suc
 
 The orchestrator is the root actor of each ``Runtime``. It spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
 
-A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
+A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process, locally or through a foreground launcher. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
 
 .. mermaid:: diagrams/orchestration.mmd
    :alt: MIAOW actor hierarchy showing nested workflows, jobs, and simulation units
@@ -269,14 +269,42 @@ The executable links against MIAOW and supplies a callable accepting ``const Tas
    }
 
 
+Launching workers across nodes
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Inside a Slurm allocation, the fourth argument to ``add_subprocess()`` can place a worker on a compute node. Supply the launcher executable and each argument as separate strings. The parent starts the launcher directly and appends the worker path and MIAOW registration arguments. The following example assigns units using this executor to ``compute02``:
+
+.. code-block:: cpp
+
+   miaow::RuntimeOptions options;
+   options.subprocess_registration_host_ = parent_address;
+   options.subprocess_startup_timeout_ = std::chrono::seconds(60);
+
+   miaow::TaskExecutorRegistry registry;
+   const miaow::TaskExecutorId compute02 = registry.add_subprocess(
+       worker_path, "sharing", 1,
+       {"/usr/bin/srun", "--nodes=1", "--ntasks=1", "--cpus-per-task=1",
+        "--exact", "--nodelist=compute02"});
+   miaow::Runtime runtime(registry, options);
+
+Set ``parent_address`` to an address of the parent node reachable from every worker. The runtime resolves the host once, binds the registration listener to that address, and passes the same numeric address and an ephemeral TCP port to each worker. The default is ``127.0.0.1``. Use a trusted private network that allows worker-to-parent TCP connections. CAF sends task inputs and results without authentication or encryption.
+
+Provide a matching worker executable and libraries on each node. Paths to model files, plugins, and output directories must resolve on the worker. A shared filesystem with the same absolute paths satisfies this requirement.
+
+Each active simulation unit retains its worker and Slurm step between tasks. Size the allocation for all resident workers across concurrent jobs. The per-job and shared worker limits count tasks in progress. Idle workers still occupy their Slurm CPUs, so additional steps can hit the registration deadline while waiting for resources.
+
+The default registration deadline is five seconds. Applications using the common CLI parser can set ``--subprocess_registration_host`` and ``--subprocess_startup_timeout`` (positive integer seconds).
+
+Launchers must stay in the foreground, forward worker output, and cancel their remote work when sent ``SIGTERM``. On orderly shutdown the worker exits through CAF. On forced shutdown MIAOW sends the launcher ``SIGTERM``, allows five seconds for cancellation, and kills the local launcher if it still runs. The worker exits if CAF reports that its connection to the parent node was lost.
+
 Cleanup
 ^^^^^^^
 
 When the child returns a failed ``TaskResult``, the unit keeps the child available for later tasks and retains its diagnostic files. If child startup fails, the child terminates unexpectedly, or a task times out, the unit stops and reports ``UnitFailure``. Unit removal and job completion also stop the child.
 
-``SubprocessState`` requests orderly CAF worker exit, allowing the active synchronous handler to return before ``run_subprocess_worker()`` returns and child-owned resources are destroyed. ``RuntimeOptions::subprocess_shutdown_grace_period_`` defaults to 5 seconds and covers the active call, resource cleanup, and process exit. Set it to a non-positive duration for immediate forced termination. A child without a registered worker is forcibly terminated because it cannot receive the exit request.
+``SubprocessState`` requests orderly CAF worker exit, allowing the active synchronous handler to return before ``run_subprocess_worker()`` returns and child-owned resources are destroyed. ``RuntimeOptions::subprocess_shutdown_grace_period_`` defaults to 5 seconds and covers the active call, resource cleanup, and process exit. Set it to a non-positive duration for immediate forced termination. A child without a registered worker proceeds directly to forced shutdown because it cannot receive the exit request.
 
-The sequence shows shutdown of a ``SubprocessTaskExecutor`` unit that has launched a child. ``SubprocessState`` polls for process exit without blocking a scheduler thread. If the fixed grace deadline expires, it sends ``SIGKILL`` and continues polling. Repeated shutdown requests do not extend the deadline. The unit actor quits only after the child is reaped. A task timeout or unexpected child termination follows the same cleanup steps.
+The sequence shows shutdown of a ``SubprocessTaskExecutor`` unit that started a worker directly. ``SubprocessState`` polls for process exit without blocking a scheduler thread. Expiry of the grace period sends ``SIGKILL`` and polling continues. Repeated shutdown requests do not extend the deadline. The unit actor quits only after the child is reaped. A task timeout or unexpected child termination follows the same cleanup steps.
 
 .. mermaid:: diagrams/subprocess_cleanup.mmd
    :alt: Orderly child shutdown, forced termination after a grace period, and non-blocking reaping
@@ -371,5 +399,4 @@ Builds without usable Git metadata retain the configured numeric version. Rebuil
 Limitations
 -----------
 
-- Subprocess actors currently run on the same host. Distributed-memory parallelism across multiple nodes is planned.
 - MIAOW has been tested on Linux and macOS. Microsoft Windows is not currently supported, and there are no immediate plans to support it.

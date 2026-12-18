@@ -516,12 +516,15 @@ class TaskExecutorRegistry {
      * `run_subprocess_worker()`.
      * @param scheduler_policy Child CAF policy: sharing or stealing.
      * @param scheduler_threads Positive number of child CAF scheduler threads.
+     * @param launcher Optional executable path and arguments prepended to the worker
+     * command. The launcher must remain in the foreground for the worker lifetime.
      * @return `TaskExecutorId` assigned to this subprocess task executor.
      * @throws std::invalid_argument for an empty path or invalid scheduler settings.
      */
     TaskExecutorId add_subprocess(std::string subprocess_executable,
                                   std::string scheduler_policy = "sharing",
-                                  std::size_t scheduler_threads = 1);
+                                  std::size_t scheduler_threads = 1,
+                                  std::vector<std::string> launcher = {});
 
     /**
      * @brief Return true when no task executors have been registered.
@@ -549,6 +552,7 @@ class TaskExecutorRegistry {
         std::string executable_;
         std::string scheduler_policy_{"sharing"};
         std::size_t scheduler_threads_{1};
+        std::vector<std::string> launcher_;
     };
 
     using Registration = std::variant<TaskExecutorFactory, SubprocessRegistration>;
@@ -614,6 +618,12 @@ struct RuntimeOptions {
     /// Root for run directories containing job records and subprocess diagnostics.
     /// An empty value disables records and uses temporary subprocess log directories.
     std::string output_root_;
+
+    /// Local interface address to bind and advertise to subprocess workers.
+    std::string subprocess_registration_host_{"127.0.0.1"};
+
+    /// Time allowed for a launched worker to register, including scheduler step startup.
+    std::chrono::milliseconds subprocess_startup_timeout_{std::chrono::seconds(5)};
 
     /// Time allowed for subprocess shutdown before forced termination; non-positive
     /// values force immediate termination. Includes the active call and child cleanup.
@@ -720,9 +730,7 @@ class SimulationUnit {
                    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
                    caf::actor subprocess_registration_actor,
                    std::uint16_t subprocess_registration_port,
-                   std::chrono::milliseconds task_request_timeout,
-                   std::chrono::milliseconds subprocess_shutdown_grace_period,
-                   std::string log_directory);
+                   const RuntimeOptions& runtime_options, std::string log_directory);
     caf::behavior make_behavior();
     /// @endcond
 
@@ -900,7 +908,7 @@ class Job {
     // Runtime-local registrar shared by the subprocess-backed units in this job
     caf::actor subprocess_registration_actor_;
 
-    // Loopback port used by child actor systems to reach the registration actor
+    // Listener port used by child actor systems to reach the registration actor
     std::uint16_t subprocess_registration_port_{0};
 
     enum class UnitState { accepting_tasks, removal_requested, stopping, failed };

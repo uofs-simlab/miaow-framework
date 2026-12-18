@@ -45,9 +45,6 @@ namespace {
 // Prefix for temporary subprocess control directories
 constexpr const char* subprocess_temp_dir_prefix = "miaow_subprocess";
 
-// Allow up to 5 seconds for the subprocess to start up before timing out
-constexpr std::chrono::seconds subprocess_startup_timeout{5};
-
 // Polling interval for checking if the subprocess has exited
 constexpr std::chrono::milliseconds subprocess_exit_poll_interval{10};
 
@@ -287,18 +284,17 @@ std::string format_subprocess_failure(const std::string& message,
     return failure_message;
 }
 
-pid_t spawn_subprocess_worker(const std::string& executable,
-                              std::uint16_t subprocess_registration_port,
-                              SubprocessLaunchId launch_id,
-                              const SubprocessPaths& subprocess_paths,
-                              const std::string& scheduler_policy,
-                              std::size_t scheduler_threads) {
+pid_t spawn_subprocess_worker(
+    const std::vector<std::string>& launcher, const std::string& executable,
+    const std::string& registration_host, std::uint16_t subprocess_registration_port,
+    SubprocessLaunchId launch_id, const SubprocessPaths& subprocess_paths,
+    const std::string& scheduler_policy, std::size_t scheduler_threads) {
     // Keep the complete parent-to-child command-line contract beside its child parser
     // posix_spawn receives these strings directly as argv without invoking a shell
     std::vector<std::string> argument_storage{
         executable,
         "--parent-registration-host",
-        subprocess_registration_host,
+        registration_host,
         "--parent-registration-port",
         std::to_string(subprocess_registration_port),
         "--launch-id",
@@ -308,6 +304,7 @@ pid_t spawn_subprocess_worker(const std::string& executable,
         "--caf-scheduler-threads",
         std::to_string(scheduler_threads),
     };
+    argument_storage.insert(argument_storage.begin(), launcher.begin(), launcher.end());
 
     std::vector<char*> argument_pointers;
     argument_pointers.reserve(argument_storage.size() + 1);
@@ -342,8 +339,9 @@ pid_t spawn_subprocess_worker(const std::string& executable,
 
     // posix_spawn returns only after creating the child or reporting a launch error
     pid_t subprocess_pid = -1;
-    error_number = ::posix_spawn(&subprocess_pid, executable.c_str(), &file_actions,
-                                 nullptr, argument_pointers.data(), ::environ);
+    error_number =
+        ::posix_spawn(&subprocess_pid, argument_storage.front().c_str(), &file_actions,
+                      nullptr, argument_pointers.data(), ::environ);
     const int destroy_error = posix_spawn_file_actions_destroy(&file_actions);
     if (error_number != 0) {
         throw std::system_error(error_number, std::generic_category(),
@@ -382,9 +380,9 @@ std::optional<int> poll_for_child_process_exit_status(pid_t subprocess_pid) {
     }
 }
 
-void send_sigkill_to_child_process(pid_t subprocess_pid) {
+void signal_child_process(pid_t subprocess_pid, int signal_number) {
     // ESRCH also permits waitpid polling because no running process received the signal
-    if (::kill(subprocess_pid, SIGKILL) == 0 || errno == ESRCH) {
+    if (::kill(subprocess_pid, signal_number) == 0 || errno == ESRCH) {
         return;
     }
     throw std::system_error(errno, std::generic_category(),
@@ -428,14 +426,15 @@ caf::behavior SubprocessWorker::make_behavior() {
 SubprocessState::SubprocessState(caf::event_based_actor* owner,
                                  caf::actor subprocess_registration_actor,
                                  std::uint16_t subprocess_registration_port,
-                                 std::chrono::milliseconds task_request_timeout,
-                                 std::chrono::milliseconds shutdown_grace_period,
+                                 const RuntimeOptions& runtime_options,
                                  std::string log_directory)
     : owner_(owner),
       subprocess_registration_actor_(std::move(subprocess_registration_actor)),
+      registration_host_(runtime_options.subprocess_registration_host_),
+      startup_timeout_(runtime_options.subprocess_startup_timeout_),
       subprocess_registration_port_(subprocess_registration_port),
-      task_request_timeout_(task_request_timeout),
-      shutdown_grace_period_(shutdown_grace_period),
+      task_request_timeout_(runtime_options.task_request_timeout_),
+      shutdown_grace_period_(runtime_options.subprocess_shutdown_grace_period_),
       log_directory_(std::move(log_directory)) {}
 
 SubprocessState::~SubprocessState() {
@@ -523,6 +522,18 @@ void SubprocessState::fail_task(const std::string& message) {
     begin_stop();
 }
 
+// Give a foreground launcher time to forward termination to its remote step.
+void SubprocessState::terminate_child() {
+    if (!registration_->launcher_.empty() && !launcher_termination_requested_) {
+        signal_child_process(*subprocess_pid_, SIGTERM);
+        launcher_termination_requested_ = true;
+        shutdown_deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    } else {
+        signal_child_process(*subprocess_pid_, SIGKILL);
+        shutdown_deadline_.reset();
+    }
+}
+
 // Allow orderly child shutdown before forcing termination, then reap without blocking
 void SubprocessState::begin_stop() {
     if (phase_ == SubprocessPhase::stopping_subprocess) {
@@ -547,7 +558,7 @@ void SubprocessState::begin_stop() {
         shutdown_deadline_ = std::chrono::steady_clock::now() + shutdown_grace_period_;
         caf::anon_send_exit(subprocess_worker_actor_, caf::exit_reason::user_shutdown);
     } else {
-        send_sigkill_to_child_process(*subprocess_pid_);
+        terminate_child();
     }
 
     // simulation_unit_actor -> simulation_unit_actor: begin non-blocking exit polling
@@ -638,14 +649,15 @@ void SubprocessState::start_subprocess(SubprocessLaunchId launch_id) {
     try {
         paths_ = make_subprocess_paths(log_directory_, active_task_->unit_id_);
         keep_logs_ = false;
-        subprocess_pid_ = spawn_subprocess_worker(registration_->executable_,
-                                                  subprocess_registration_port_, launch_id,
-                                                  *paths_, registration_->scheduler_policy_,
-                                                  registration_->scheduler_threads_);
+        subprocess_pid_ =
+            spawn_subprocess_worker(registration_->launcher_, registration_->executable_,
+                                    registration_host_, subprocess_registration_port_,
+                                    launch_id, *paths_, registration_->scheduler_policy_,
+                                    registration_->scheduler_threads_);
 
         // simulation_unit_actor -> simulation_unit_actor: enforce the startup deadline
         owner_->mail(subprocess_startup_timeout_atom_v, launch_id)
-            .delay(subprocess_startup_timeout)
+            .delay(startup_timeout_)
             .send(owner_);
     } catch (const std::exception& exception) {
         fail_task(exception.what());
@@ -744,10 +756,9 @@ void SubprocessState::poll_for_subprocess_exit(SubprocessLaunchId launch_id) {
             return;
         }
 
-        // One deadline covers the active call, executor destruction, and process exit
+        // Escalate once at the end of each shutdown grace period
         if (shutdown_deadline_ && std::chrono::steady_clock::now() >= *shutdown_deadline_) {
-            send_sigkill_to_child_process(*subprocess_pid_);
-            shutdown_deadline_.reset();
+            terminate_child();
         }
 
         // simulation_unit_actor -> simulation_unit_actor: poll the same child again
@@ -820,7 +831,8 @@ TaskExecutorRegistry::make_executor(TaskExecutorId task_executor_id,
 
 TaskExecutorId TaskExecutorRegistry::add_subprocess(std::string subprocess_executable,
                                                     std::string scheduler_policy,
-                                                    std::size_t scheduler_threads) {
+                                                    std::size_t scheduler_threads,
+                                                    std::vector<std::string> launcher) {
     if (subprocess_executable.empty()) {
         throw std::invalid_argument("subprocess executable must be non-empty");
     }
@@ -837,7 +849,7 @@ TaskExecutorId TaskExecutorRegistry::add_subprocess(std::string subprocess_execu
     registrations_.emplace(task_executor_id,
                            SubprocessRegistration{std::move(subprocess_executable),
                                                   std::move(scheduler_policy),
-                                                  scheduler_threads});
+                                                  scheduler_threads, std::move(launcher)});
     return task_executor_id;
 }
 
@@ -874,6 +886,9 @@ int run_subprocess_worker(
         // Keep the subprocess alive until the worker has returned
         caf::scoped_actor self{actor_system};
 
+        self->monitor(subprocess_registration_actor->node());
+        self->monitor(subprocess_worker_actor);
+
         // subprocess_scoped_actor -> subprocess_registration_actor: register the worker;
         // sending the local handle creates its corresponding proxy in the parent system
         self->mail(core::register_subprocess_worker_atom_v, registration.launch_id_,
@@ -881,7 +896,12 @@ int run_subprocess_worker(
             .send(*subprocess_registration_actor);
 
         // This blocks only the child main thread, never its CAF scheduler thread
-        self->wait_for(subprocess_worker_actor);
+        self->receive([](const caf::down_msg&) {},
+                      [](const caf::node_down_msg&) {
+                          // The parent connection is gone. A synchronous model call may
+                          // still occupy the scheduler and cannot process an exit message.
+                          ::_exit(1);
+                      });
         return 0;
     } catch (const std::exception& exception) {
         core::write_subprocess_error(exception.what());

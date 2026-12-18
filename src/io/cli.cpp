@@ -104,6 +104,20 @@ void parse_runtime_cli_options(int argc, char* argv[], RuntimeOptions& runtime_o
             continue;
         }
 
+        if (option_name == "--subprocess_registration_host") {
+            runtime_options.subprocess_registration_host_ =
+                read_option_value(argc, argv, index, option_name);
+            continue;
+        }
+
+        if (option_name == "--subprocess_startup_timeout") {
+            const std::string_view option_value =
+                read_option_value(argc, argv, index, option_name);
+            runtime_options.subprocess_startup_timeout_ = std::chrono::seconds(
+                parse_positive_integer_option(option_value, option_name));
+            continue;
+        }
+
         if (option_name == "--task_request_timeout") {
             const std::string_view option_value =
                 read_option_value(argc, argv, index, option_name);
