@@ -84,7 +84,7 @@ struct TaskOutputReference {
     TaskId task_id_;
 };
 
-/// Reference an output whose producer must also be explicitly listed as a dependency
+/// Reference an output and make its producer a prerequisite when the task is added
 inline TaskOutputReference output_of(TaskId producer) {
     return TaskOutputReference{producer};
 }
@@ -790,9 +790,10 @@ class Job {
 
     /// Append a task before submission or during a controller hook
     /// Prerequisites must already be added to this job but need not have finished.
+    /// Each output reference adds its producer as a prerequisite.
     /// Dispatch waits until all prerequisites succeed.
     /// Ready tasks may overtake blocked tasks on the same unit; ordering requires
-    /// explicit dependencies. Each unit executes at most one task at a time.
+    /// dependencies. Each unit executes at most one task at a time.
     /// @throws std::invalid_argument if a dependency is not an earlier task in this job.
     TaskId add_task(Task task);
 

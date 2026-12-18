@@ -129,7 +129,7 @@ Serial BMI sequences
    operations.update();
    operations.get_value("runoff");
    const miaow::TaskId advanced = job.add_task(
-       unit, std::vector<miaow::TaskId>{initialized, temperatures}, "sequence",
+       unit, initialized, "sequence",
        std::move(operations).instructions(), miaow::output_of(temperatures));
 
 Inputs are task arguments following the instruction program. ``set_value_from_input(name, input, offset, count)`` selects ``count`` consecutive values beginning at ``offset`` from the zero-based input slot. ``get_value_at_indices_from_input()`` uses the same selection to obtain integer indices. Literal setters accept vectors, and indexed reads can instead take a literal ``std::vector<int>``. Slice fields and array ranges are checked before access.
@@ -143,10 +143,10 @@ Each read appends its flat values to ``TaskResult::output_`` in operation order.
    const miaow::TaskId cached = job.add_task(
        unit, initialized, "cache_sequence", std::move(operations).instructions());
    const miaow::TaskId advanced = job.add_task(
-       unit, std::vector<miaow::TaskId>{cached, temperatures}, "sequence",
+       unit, "sequence",
        miaow::output_of(cached), miaow::output_of(temperatures));
 
-List the cache task and every input producer as dependencies, along with any preceding model task that must finish first. Input slots and read outputs are identical for cached and inline programs. Each program ID belongs to the unit that cached it; register the program separately on every unit that uses it. Finalization clears the cached programs, including when the BMI finalization call fails. IDs are not reused after reinitialization, and a missing ID fails the sequence task. Static, dynamic, and subprocess executors support the same operations.
+The two ``output_of()`` arguments make the cache task and the input producer prerequisites. Declare any other preceding model tasks that must succeed before the sequence runs as explicit prerequisites. Input slots and read outputs are identical for cached and inline programs. Each program ID belongs to the unit that cached it; register the program separately on every unit that uses it. Finalization clears the cached programs, including when the BMI finalization call fails. IDs are not reused after reinitialization, and a missing ID fails the sequence task. Static, dynamic, and subprocess executors support the same operations.
 
 Dynamic BMI plugin
 ------------------
