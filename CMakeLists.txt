@@ -21,6 +21,17 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h"
+        MIAOW_HAS_SPAWN_CLOSEFROM)
+    if(NOT MIAOW_HAS_SPAWN_CLOSEFROM)
+        message(FATAL_ERROR
+            "MIAOW requires posix_spawn_file_actions_addclosefrom_np on Linux "
+            "(available in glibc 2.34 and newer).")
+    endif()
+endif()
+
 if(PROJECT_IS_TOP_LEVEL)
     include(CTest)
 endif()
