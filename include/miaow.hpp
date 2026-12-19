@@ -41,7 +41,7 @@ class SimulationUnit;
 class Workflow;
 
 namespace core {
-class SubprocessState;
+class Subprocess;
 struct DistributedRuntime;
 
 // Runtime-local lookup key allocated before a root workflow actor exists
@@ -540,14 +540,6 @@ class TaskExecutorRegistry {
     bool has_subprocess_executor() const;
 
   private:
-    // SubprocessState enforces its own deadline on requests to the child.
-    bool is_subprocess(TaskExecutorId task_executor_id) const;
-
-    // Create an executor with actor-owned lifecycle state for subprocess execution
-    std::unique_ptr<TaskExecutor>
-    make_executor(TaskExecutorId task_executor_id,
-                  core::SubprocessState& subprocess_state) const;
-
     using TaskExecutorFactory = std::function<std::unique_ptr<TaskExecutor>()>;
 
     struct SubprocessRegistration {
@@ -563,7 +555,7 @@ class TaskExecutorRegistry {
 
     friend class Job;
     friend class SimulationUnit;
-    friend class core::SubprocessState;
+    friend class core::Subprocess;
 };
 
 /**
@@ -720,25 +712,25 @@ class SimulationUnit {
     SimulationUnit& operator=(const SimulationUnit&) = delete;
 
     /// @cond
-    // CAF constructs unit state on first dispatch with its execution context
-    SimulationUnit(caf::event_based_actor* self, TaskExecutorId executor_id,
-                   std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-                   caf::actor subprocess_registration_actor,
-                   std::uint16_t subprocess_registration_port,
-                   std::chrono::milliseconds task_request_timeout,
-                   std::chrono::milliseconds subprocess_shutdown_grace_period,
-                   std::string log_directory, caf::actor job_actor = {});
+    // Start a unit or supervise its child process on the selected rank.
+    static caf::actor spawn(caf::event_based_actor* self, TaskExecutorId executor_id,
+                            const std::shared_ptr<const TaskExecutorRegistry>& registry,
+                            std::uint16_t subprocess_registration_port,
+                            const RuntimeOptions& options, std::string log_directory,
+                            caf::actor job_actor = {});
+    SimulationUnit(caf::event_based_actor* self,
+                   TaskExecutorRegistry::TaskExecutorFactory factory,
+                   std::optional<std::chrono::milliseconds> task_request_timeout,
+                   caf::actor parent_actor);
     caf::behavior make_behavior();
     /// @endcond
 
   private:
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
-    std::unique_ptr<core::SubprocessState> subprocess_state_;
-    TaskExecutorId task_executor_id_;
+    TaskExecutorRegistry::TaskExecutorFactory factory_;
     std::unique_ptr<TaskExecutor> task_executor_;
     caf::event_based_actor* self_;
-    std::chrono::milliseconds task_request_timeout_;
-    caf::disposable native_task_timeout_;
+    std::optional<std::chrono::milliseconds> task_request_timeout_;
+    caf::disposable task_timeout_;
     // Store an owned snapshot for each completed task. A later call on the same
     // model may overwrite model memory while consumers still need the earlier value.
     std::unordered_map<TaskId, caf::config_value> task_outputs_;
@@ -857,8 +849,8 @@ class Job {
     Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
         std::shared_ptr<Job> job, RuntimeOptions runtime_options,
         std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-        caf::actor orchestrator_actor, caf::actor subprocess_registration_actor,
-        std::uint16_t subprocess_registration_port, std::size_t process_count);
+        caf::actor orchestrator_actor, std::uint16_t subprocess_registration_port,
+        std::size_t process_count);
     caf::behavior make_behavior();
     /// @endcond
 
@@ -906,9 +898,6 @@ class Job {
 
     // Registry used to activate units on first task demand
     std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
-
-    // Runtime-local registrar shared by the subprocess-backed units in this job
-    caf::actor subprocess_registration_actor_;
 
     // Loopback port used by child actor systems to reach the registration actor
     std::uint16_t subprocess_registration_port_{0};
@@ -1047,8 +1036,7 @@ class Workflow {
  * @return true when all fields were inspected successfully.
  */
 template <class Inspector> bool inspect(Inspector& inspector, Task& task) {
-    // A subprocess receives the executor arguments. The parent unit handles output
-    // collection and producer requests using the separate dispatch message fields.
+    // Output references and collection requests travel separately with dispatch.
     return inspector.object(task).fields(
         inspector.field("operation", task.operation_).fallback(std::string{}),
         inspector.field("unit_id", task.unit_id_), inspector.field("args", task.args_),
@@ -1145,8 +1133,8 @@ template <class Inspector> bool inspect(Inspector& inspector, WorkflowRecord& re
  * In a PMIx launch, each process constructs its own Runtime with the same executor
  * registrations. Rank zero submits jobs and workflows. Other ranks call
  * wait_for_shutdown() after construction.
- * Each job manages its simulation units. Each SimulationUnit owns its executor instance
- * and any subprocess resources. The controller handles unavailable units; its default
+ * Each job manages its simulation units. Each SimulationUnit owns its executor and
+ * output snapshots. The controller handles unavailable units; its default
  * policy fails the job.
  */
 class Runtime {

@@ -461,13 +461,10 @@ void Job::dispatch_tasks() {
                     });
             continue;
         }
-        caf::actor simulation_unit_actor =
-            self_->spawn(caf::actor_from_state<SimulationUnit>, unit.task_executor_id_,
-                         task_executor_registry_, subprocess_registration_actor_,
-                         subprocess_registration_port_,
-                         runtime_options_.task_request_timeout_,
-                         runtime_options_.subprocess_shutdown_grace_period_, log_directory);
-        activate_unit(task_index, std::move(simulation_unit_actor));
+        activate_unit(task_index, SimulationUnit::spawn(self_, unit.task_executor_id_,
+                                                        task_executor_registry_,
+                                                        subprocess_registration_port_,
+                                                        runtime_options_, log_directory));
     }
 
     // After dispatch, no active tasks implies no queued work remains
@@ -570,28 +567,47 @@ void Job::send_task(std::size_t task_index) {
 }
 
 SimulationUnit::~SimulationUnit() {
-    native_task_timeout_.dispose();
+    task_timeout_.dispose();
 }
 SimulationUnit::SimulationUnit(SimulationUnit&&) noexcept = default;
 SimulationUnit& SimulationUnit::operator=(SimulationUnit&&) noexcept = default;
 
+caf::actor
+SimulationUnit::spawn(caf::event_based_actor* self, TaskExecutorId executor_id,
+                      const std::shared_ptr<const TaskExecutorRegistry>& registry,
+                      std::uint16_t subprocess_registration_port,
+                      const RuntimeOptions& options, std::string log_directory,
+                      caf::actor job_actor) {
+    const auto entry = registry->registrations_.find(executor_id);
+    if (entry != registry->registrations_.end()) {
+        if (const auto* registration =
+                std::get_if<TaskExecutorRegistry::SubprocessRegistration>(&entry->second)) {
+            return self->spawn(caf::actor_from_state<core::Subprocess>, *registration,
+                               subprocess_registration_port, options.task_request_timeout_,
+                               options.subprocess_shutdown_grace_period_,
+                               std::move(log_directory), std::move(job_actor));
+        }
+    }
+    // Keep the constructor arguments in the shared registry. Construction errors
+    // must terminate only the new actor, never the job or process manager.
+    auto factory = [registry, executor_id, entry] {
+        if (entry == registry->registrations_.end()) {
+            throw std::runtime_error("unknown TaskExecutorId: " +
+                                     std::to_string(executor_id));
+        }
+        return std::get<TaskExecutorRegistry::TaskExecutorFactory>(entry->second)();
+    };
+    return self->spawn(caf::actor_from_state<SimulationUnit>, std::move(factory),
+                       options.task_request_timeout_, std::move(job_actor));
+}
+
 SimulationUnit::SimulationUnit(
-    caf::event_based_actor* self, TaskExecutorId executor_id,
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-    caf::actor subprocess_registration_actor, std::uint16_t subprocess_registration_port,
-    std::chrono::milliseconds task_request_timeout,
-    std::chrono::milliseconds subprocess_shutdown_grace_period, std::string log_directory,
-    caf::actor job_actor)
-    : task_executor_registry_(std::move(task_executor_registry)),
-      subprocess_state_(std::make_unique<core::SubprocessState>(
-          self, std::move(subprocess_registration_actor), subprocess_registration_port,
-          task_request_timeout, subprocess_shutdown_grace_period,
-          std::move(log_directory))),
-      task_executor_id_(executor_id), self_(self),
+    caf::event_based_actor* self, TaskExecutorRegistry::TaskExecutorFactory factory,
+    std::optional<std::chrono::milliseconds> task_request_timeout, caf::actor parent_actor)
+    : factory_(std::move(factory)), self_(self),
       task_request_timeout_(task_request_timeout) {
-    // A remote job may disappear before it can send a shutdown request.
-    if (job_actor) {
-        self_->monitor(job_actor, [self](const caf::error&) {
+    if (parent_actor) {
+        self_->monitor(parent_actor, [self](const caf::error&) {
             self->mail(core::shutdown_atom_v).urgent().send(self);
         });
     }
@@ -641,18 +657,14 @@ void SimulationUnit::fetch_inputs(
 
 void SimulationUnit::execute_task(TaskId task_id, Task task, bool deliver_output_to_job,
                                   caf::typed_response_promise<TaskResult> reply) {
-    // The original dispatch came from the job. The self-request below has this unit
-    // as its sender, so pass the job address along for native timeout delivery.
-    const caf::actor job_actor = caf::actor_cast<caf::actor>(reply.source());
-    // A subprocess executor answers the current CAF request after its child replies.
-    // Give execution its own request so that answer returns here. We must store the
-    // snapshot before telling the job it can dispatch consumers of this task.
-    self_->mail(core::execute_task_atom_v, task_id, std::move(task), job_actor)
+    // Executors can defer their replies. Store the output before notifying the caller.
+    const caf::actor caller = caf::actor_cast<caf::actor>(reply.source());
+    self_->mail(core::execute_task_atom_v, task_id, std::move(task), caller)
         .request(caf::actor_cast<caf::actor>(self_), caf::infinite)
         .then(
             [this, task_id, deliver_output_to_job, reply](TaskResult result) mutable {
                 // Storing a large output can take time after the executor has replied.
-                native_task_timeout_.dispose();
+                task_timeout_.dispose();
                 caf::config_value& snapshot = task_outputs_[task_id];
                 if (deliver_output_to_job) {
                     snapshot = result.output_;
@@ -662,7 +674,7 @@ void SimulationUnit::execute_task(TaskId task_id, Task task, bool deliver_output
                 reply.deliver(std::move(result));
             },
             [this, reply](const caf::error& error) mutable {
-                native_task_timeout_.dispose();
+                task_timeout_.dispose();
                 // An executor can forward request_receiver_down if an actor it asked
                 // for data stops before replying. Dropping a pending response promise
                 // produces broken_promise. While the unit has its executor, either
@@ -678,81 +690,64 @@ void SimulationUnit::execute_task(TaskId task_id, Task task, bool deliver_output
 }
 
 caf::behavior SimulationUnit::make_behavior() {
-    task_executor_ =
-        task_executor_registry_->make_executor(task_executor_id_, *subprocess_state_);
-    if (!task_executor_) {
-        throw std::runtime_error("unknown TaskExecutorId: " +
-                                 std::to_string(task_executor_id_));
-    }
-    return {
-        [this](caf::get_atom, TaskId task_id, Task task,
-               std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
-               bool deliver_output_to_job) {
-            auto reply = self_->make_response_promise<TaskResult>();
-            fetch_inputs(task_id, std::move(task), std::move(inputs), deliver_output_to_job,
-                         reply);
-            return reply;
-        },
-        [this](core::fetch_output_atom, TaskId producer) -> caf::result<caf::config_value> {
-            const auto found = task_outputs_.find(producer);
-            if (found == task_outputs_.end()) {
-                return caf::make_error(caf::sec::invalid_argument,
-                                       "task output unavailable");
-            }
-            return found->second;
-        },
-        [this](core::release_output_atom, TaskId producer) {
-            task_outputs_.erase(producer);
-        },
-        // Subprocess execution defers the response; execution exceptions fail the operation
-        [this](core::execute_task_atom, TaskId task_id, const Task& task,
-               const caf::actor& job_actor) -> caf::result<TaskResult> {
-            try {
-                // Urgent shutdown can release the executor while this request is queued.
-                if (!task_executor_) {
-                    return caf::sec::request_receiver_down;
+    task_executor_ = factory_();
+    return {[this](caf::get_atom, TaskId task_id, Task task,
+                   std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
+                   bool deliver_output_to_job) {
+                auto reply = self_->make_response_promise<TaskResult>();
+                fetch_inputs(task_id, std::move(task), std::move(inputs),
+                             deliver_output_to_job, reply);
+                return reply;
+            },
+            [this](core::fetch_output_atom,
+                   TaskId producer) -> caf::result<caf::config_value> {
+                const auto found = task_outputs_.find(producer);
+                if (found == task_outputs_.end()) {
+                    return caf::make_error(caf::sec::invalid_argument,
+                                           "task output unavailable");
                 }
-                if (!task_executor_registry_->is_subprocess(task_executor_id_)) {
-                    // Schedule expiry directly in the job's mailbox. The clock runs
-                    // even if execute() blocks this unit or the job is in a callback.
-                    native_task_timeout_ =
-                        self_->mail(core::native_task_timeout_atom_v, task_id)
-                            .delay(task_request_timeout_)
-                            .send(job_actor);
+                return found->second;
+            },
+            [this](core::release_output_atom, TaskId producer) {
+                task_outputs_.erase(producer);
+            },
+            // Execution exceptions fail only the operation.
+            [this](core::execute_task_atom, TaskId task_id, const Task& task,
+                   const caf::actor& caller) -> caf::result<TaskResult> {
+                try {
+                    // Urgent shutdown can release the executor while this request is
+                    // queued.
+                    if (!task_executor_) {
+                        return caf::sec::request_receiver_down;
+                    }
+                    if (task_request_timeout_) {
+                        task_timeout_ = self_->mail(core::task_timeout_atom_v, task_id)
+                                            .delay(*task_request_timeout_)
+                                            .send(caller);
+                    } else {
+                        // Keep the deadline in the parent, independent of the child
+                        // process.
+                        self_->mail(core::execute_task_atom_v, task_id).send(caller);
+                    }
+                    return task_executor_->execute(task);
+                } catch (const std::exception& exception) {
+                    return make_failed_task_result(exception.what());
+                } catch (...) {
+                    return make_failed_task_result("unknown TaskExecutor exception");
                 }
-                return task_executor_->execute(task);
-            } catch (const std::exception& exception) {
-                return make_failed_task_result(exception.what());
-            } catch (...) {
-                return make_failed_task_result("unknown TaskExecutor exception");
-            }
-        },
-        // Accept the current launch's child handle and send the task held during startup
-        [this](core::register_subprocess_worker_atom, core::SubprocessLaunchId launch_id,
-               const caf::actor& subprocess_worker_actor) {
-            subprocess_state_->accept_registration(launch_id, subprocess_worker_actor);
-        },
-        // Enforce registration timing; ignore this deadline once startup has ended
-        [this](core::subprocess_startup_timeout_atom, core::SubprocessLaunchId launch_id) {
-            subprocess_state_->expire_startup(launch_id);
-        },
-        // Poll without blocking a scheduler thread until the child is reaped
-        [this](core::poll_subprocess_exit_atom, core::SubprocessLaunchId launch_id) {
-            subprocess_state_->poll_for_subprocess_exit(launch_id);
-        },
-        // Release the executor, then finish pending launch or child cleanup before quitting
-        [this](core::shutdown_atom) {
-            task_executor_.reset();
-            subprocess_state_->shutdown();
-        }};
+            },
+            [this](core::shutdown_atom) {
+                task_executor_.reset();
+                self_->quit();
+            }};
 }
 
 // CAF adopts the caller's Job as its state and supplies execution context
 Job::Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
          std::shared_ptr<Job> job, RuntimeOptions runtime_options,
          std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-         caf::actor orchestrator_actor, caf::actor subprocess_registration_actor,
-         std::uint16_t subprocess_registration_port, std::size_t process_count)
+         caf::actor orchestrator_actor, std::uint16_t subprocess_registration_port,
+         std::size_t process_count)
     : Job(std::move(*job)) {
     self_ = self;
     run_directory_ = std::move(run_directory);
@@ -762,7 +757,6 @@ Job::Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
     max_workers_ = max_workers_.value_or(runtime_options_.max_workers());
     task_executor_registry_ = std::move(task_executor_registry);
     orchestrator_actor_ = std::move(orchestrator_actor);
-    subprocess_registration_actor_ = std::move(subprocess_registration_actor);
     subprocess_registration_port_ = subprocess_registration_port;
     process_count_ = process_count;
 }
@@ -820,7 +814,7 @@ caf::behavior Job::make_behavior() {
                     return_worker_slot();
                 }
             },
-            [this](core::native_task_timeout_atom, TaskId task_id) {
+            [this](core::task_timeout_atom, TaskId task_id) {
                 // A timeout already in the mailbox can outlive its task. Each new
                 // task on this unit gets its own deadline.
                 if (!finishing_ && !task_records_[task_id]) {
@@ -901,8 +895,8 @@ void Orchestrator::start_job(JobId job_id, std::shared_ptr<Job> prepared_job,
     const caf::actor job_actor =
         self_->spawn(caf::actor_from_state<Job>, run_directory_, job_id,
                      std::move(prepared_job), runtime_options_, task_executor_registry_,
-                     orchestrator_actor, subprocess_registration_actor_,
-                     subprocess_registration_port_, distributed_->process_count());
+                     orchestrator_actor, subprocess_registration_port_,
+                     distributed_->process_count());
     active_jobs_.emplace(job_id, ActiveJob{job_actor});
 
     // orchestrator_actor -> job_actor: run until the job has drained its units

@@ -78,12 +78,9 @@ struct ProcessManager {
                    std::string log_directory) -> caf::result<ProcessRank, caf::actor> {
                 caf::actor job_actor = caf::actor_cast<caf::actor>(self_->current_sender());
                 caf::actor unit_actor =
-                    self_->spawn(caf::actor_from_state<SimulationUnit>, executor_id,
-                                 registry_, subprocess_registration_actor_,
-                                 subprocess_registration_port_,
-                                 options_.task_request_timeout_,
-                                 options_.subprocess_shutdown_grace_period_,
-                                 std::move(log_directory), std::move(job_actor));
+                    SimulationUnit::spawn(self_, executor_id, registry_,
+                                          subprocess_registration_port_, options_,
+                                          std::move(log_directory), std::move(job_actor));
                 return {session_->rank_, std::move(unit_actor)};
             },
             [this](caf::close_atom) { self_->quit(); }};

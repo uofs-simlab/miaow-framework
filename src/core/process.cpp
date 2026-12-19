@@ -16,7 +16,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -25,6 +24,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <caf/actor_registry.hpp>
 #include <caf/actor_system.hpp>
 #include <caf/io/middleman.hpp>
 #include <caf/ipv4_address.hpp>
@@ -205,34 +205,13 @@ SubprocessRegistrationInfo parse_subprocess_registration_info(int argc, char* ar
 
 } // namespace
 
-// Allocate launch IDs before children can send their actor handles back to the parent
-caf::behavior SubprocessRegistration::make_behavior() {
-    return {// simulation_unit_actor -> subprocess_registration_actor: reserve a launch ID
-            [this](reserve_subprocess_launch_id_atom,
-                   const caf::actor& simulation_unit_actor) -> SubprocessLaunchId {
-                const SubprocessLaunchId launch_id = next_launch_id_++;
-                launch_owner_actors_.emplace(launch_id, simulation_unit_actor);
-                return launch_id;
-            },
-            // simulation_unit_actor -> subprocess_registration_actor: release a launch ID
-            [this](release_subprocess_launch_id_atom, SubprocessLaunchId launch_id) {
-                launch_owner_actors_.erase(launch_id);
-            },
-            // subprocess_scoped_actor -> subprocess_registration_actor: register its worker
-            [this](register_subprocess_worker_atom, SubprocessLaunchId launch_id,
-                   const caf::actor& subprocess_worker_actor) {
-                const std::unordered_map<SubprocessLaunchId, caf::actor>::iterator
-                    subprocess_owner = launch_owner_actors_.find(launch_id);
-                if (subprocess_owner == launch_owner_actors_.end()) {
-                    return;
-                }
-
-                // subprocess_registration_actor -> simulation_unit_actor: deliver the child
-                caf::anon_mail(register_subprocess_worker_atom_v, launch_id,
-                               subprocess_worker_actor)
-                    .send(subprocess_owner->second);
-                launch_owner_actors_.erase(subprocess_owner);
-            }};
+// CAF drops the supervisor's registry entry when the supervisor exits.
+caf::behavior subprocess_registration(caf::event_based_actor* self) {
+    return {[self](register_subprocess_unit_atom, SubprocessLaunchId id, caf::actor unit) {
+        if (caf::actor supervisor = self->system().registry().get<caf::actor>(id)) {
+            self->mail(register_subprocess_unit_atom_v, std::move(unit)).send(supervisor);
+        }
+    }};
 }
 
 namespace {
@@ -287,12 +266,11 @@ std::string format_subprocess_failure(const std::string& message,
     return failure_message;
 }
 
-pid_t spawn_subprocess_worker(const std::string& executable,
-                              std::uint16_t subprocess_registration_port,
-                              SubprocessLaunchId launch_id,
-                              const SubprocessPaths& subprocess_paths,
-                              const std::string& scheduler_policy,
-                              std::size_t scheduler_threads) {
+pid_t spawn_subprocess(const std::string& executable,
+                       std::uint16_t subprocess_registration_port,
+                       SubprocessLaunchId launch_id,
+                       const SubprocessPaths& subprocess_paths,
+                       const std::string& scheduler_policy, std::size_t scheduler_threads) {
     // Keep the complete parent-to-child command-line contract beside its child parser
     // posix_spawn receives these strings directly as argv without invoking a shell
     std::vector<std::string> argument_storage{
@@ -356,7 +334,7 @@ pid_t spawn_subprocess_worker(const std::string& executable,
                                 "failed to destroy subprocess file actions");
     }
 
-    // Ownership of this process identifier transfers to the simulation_unit_actor
+    // Ownership of this process identifier transfers to the subprocess_actor
     return subprocess_pid;
 }
 
@@ -391,393 +369,231 @@ void send_sigkill_to_child_process(pid_t subprocess_pid) {
                             "failed to force subprocess termination");
 }
 
-// Task executor that delegates one task to actor-owned subprocess state
+// Adapt a custom executable's handler to the same executor interface as native units.
 class SubprocessTaskExecutor final : public TaskExecutor {
   public:
-    explicit SubprocessTaskExecutor(SubprocessState& subprocess_state)
-        : subprocess_state_(subprocess_state) {}
+    explicit SubprocessTaskExecutor(
+        std::function<caf::result<TaskResult>(const Task&)> handler)
+        : handler_(std::move(handler)) {}
 
     caf::result<TaskResult> execute(const Task& task) override {
-        return subprocess_state_.execute(task);
+        try {
+            return handler_(task);
+        } catch (...) {
+            return make_failed_task_result(std::current_exception(),
+                                           "Subprocess task error");
+        }
     }
 
   private:
-    SubprocessState& subprocess_state_;
+    std::function<caf::result<TaskResult>(const Task&)> handler_;
 };
 
 } // namespace
 
-SubprocessWorker::SubprocessWorker(
-    std::function<caf::result<TaskResult>(const Task&)> task_handler)
-    : task_handler_(std::move(task_handler)) {}
-
-// Host the public Task-to-TaskResult handler behind the child CAF message protocol
-caf::behavior SubprocessWorker::make_behavior() {
-    return {// simulation_unit_actor -> subprocess_worker_actor: execute one Task;
-            // caf::get_atom matches the caf::get_atom_v value sent by simulation_unit_actor
-            [this](caf::get_atom, const Task& task) -> caf::result<TaskResult> {
-                try {
-                    return task_handler_(task);
-                } catch (...) {
-                    return make_failed_task_result(std::current_exception(),
-                                                   "Subprocess task error");
-                }
-            }};
-}
-
-SubprocessState::SubprocessState(caf::event_based_actor* owner,
-                                 caf::actor subprocess_registration_actor,
-                                 std::uint16_t subprocess_registration_port,
-                                 std::chrono::milliseconds task_request_timeout,
-                                 std::chrono::milliseconds shutdown_grace_period,
-                                 std::string log_directory)
-    : owner_(owner),
-      subprocess_registration_actor_(std::move(subprocess_registration_actor)),
-      subprocess_registration_port_(subprocess_registration_port),
-      task_request_timeout_(task_request_timeout),
-      shutdown_grace_period_(shutdown_grace_period),
-      log_directory_(std::move(log_directory)) {}
-
-SubprocessState::~SubprocessState() {
-    if (!subprocess_pid_.has_value()) {
-        return;
-    }
-
-    // Attempt final termination and reaping during actor-system teardown
-    try_to_terminate_and_reap_child_process(*subprocess_pid_);
-    subprocess_pid_.reset();
-}
-
-// Respond when CAF reports that the actor running in the child has terminated
-void SubprocessState::handle_worker_termination(SubprocessLaunchId launch_id,
-                                                const caf::error& reason) {
-    if (!launch_id_.has_value() || *launch_id_ != launch_id) {
-        return;
-    }
-
-    if (phase_ == SubprocessPhase::waiting_for_task_result ||
-        phase_ == SubprocessPhase::idle) {
-        fail_task("subprocess worker actor terminated: " + caf::to_string(reason));
+Subprocess::Subprocess(caf::event_based_actor* self,
+                       TaskExecutorRegistry::SubprocessRegistration registration,
+                       std::uint16_t port, std::chrono::milliseconds task_timeout,
+                       std::chrono::milliseconds grace_period, std::string log_directory,
+                       caf::actor job_actor)
+    : self_(self), registration_(std::move(registration)), task_timeout_(task_timeout),
+      port_(port), grace_period_(grace_period), log_directory_(std::move(log_directory)) {
+    if (job_actor) {
+        self_->monitor(job_actor, [this](const caf::error&) { stop(); });
     }
 }
 
-// Return the child operation to the simulation unit so it can retain the output
-void SubprocessState::complete_task_response(TaskResult task_result) {
-    response_promise_.deliver(std::move(task_result));
-    active_task_.reset();
-    result_waiting_for_stop_.reset();
+Subprocess::~Subprocess() {
+    if (pid_) {
+        try_to_terminate_and_reap_child_process(*pid_);
+    }
 }
 
-// Release the child, then deliver any pending failure and finish shutdown
-void SubprocessState::finish_stop(std::optional<int> wait_status) {
-    // Complete failure diagnostics after the child process has been reaped
-    if (result_waiting_for_stop_.has_value() && paths_.has_value() &&
-        result_waiting_for_stop_->record_.status_ == TaskStatus::failed) {
-        result_waiting_for_stop_->record_.message_ =
-            format_subprocess_failure(result_waiting_for_stop_->record_.message_, *paths_,
-                                      wait_status);
-    }
-
-    // Remove diagnostics that no failure path requested to retain
-    if (!keep_logs_ && paths_.has_value()) {
-        remove_subprocess_files(*paths_);
-    }
-
-    // Release child resources before delivering the pending failure
-    subprocess_pid_.reset();
-    subprocess_worker_actor_ = caf::actor{};
-    shutdown_deadline_.reset();
-    paths_.reset();
-    keep_logs_ = false;
-    launch_id_.reset();
-    phase_ = SubprocessPhase::idle;
-
-    // On context loss, notify the job through the unit monitor; otherwise deliver the
-    // result
-    caf::error reason;
-    if (result_waiting_for_stop_.has_value()) {
-        if (context_failed_) {
-            reason = caf::make_error(caf::sec::request_receiver_down,
-                                     result_waiting_for_stop_->record_.message_);
-            if (response_promise_.pending()) {
-                response_promise_.deliver(reason);
+caf::behavior Subprocess::make_behavior() {
+    return {
+        // Keep the rank's actor handle reachable by peers. The child receives the
+        // same task and producer handles as an in-process simulation unit.
+        [this](caf::get_atom, TaskId id, Task task,
+               std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
+               bool collect) -> caf::result<TaskResult> {
+            if (stopping_) {
+                return caf::sec::request_receiver_down;
             }
-            active_task_.reset();
-            result_waiting_for_stop_.reset();
-        } else {
-            TaskResult task_result = std::move(*result_waiting_for_stop_);
-            complete_task_response(std::move(task_result));
+            if (!task.task_output_dir_.empty()) {
+                task.task_output_dir_ = std::filesystem::absolute(task.task_output_dir_)
+                                            .lexically_normal()
+                                            .string();
+            }
+            const SimulationUnitId unit_id = task.unit_id_;
+            active_task_ = id;
+            auto reply = self_->make_response_promise<TaskResult>();
+            auto dispatch = [this, id, task = std::move(task), inputs = std::move(inputs),
+                             collect, reply]() mutable {
+                dispatch_task(id, std::move(task), std::move(inputs), collect, reply);
+            };
+            if (simulation_unit_actor_) {
+                dispatch();
+            } else {
+                first_dispatch_ = std::move(dispatch);
+                start(unit_id);
+            }
+            return reply;
+        },
+        [this](register_subprocess_unit_atom, caf::actor unit) {
+            if (stopping_ || !first_dispatch_) {
+                return;
+            }
+            simulation_unit_actor_ = std::move(unit);
+            self_->monitor(simulation_unit_actor_, [this](const caf::error& reason) {
+                stop("subprocess simulation unit terminated: " + caf::to_string(reason));
+            });
+            auto dispatch = std::exchange(first_dispatch_, {});
+            dispatch();
+        },
+        // Start the task deadline only once the child has resolved its inputs.
+        [this](execute_task_atom, TaskId id) {
+            if (active_task_ == id && !stopping_) {
+                deadline_ =
+                    self_->mail(task_timeout_atom_v, id).delay(task_timeout_).send(self_);
+            }
+        },
+        [this](task_timeout_atom, TaskId id) {
+            if (active_task_ == id) {
+                stop("subprocess task failed: request_timeout");
+            }
+        },
+        [this](fetch_output_atom, TaskId producer) {
+            return self_->mail(fetch_output_atom_v, producer)
+                .delegate(simulation_unit_actor_);
+        },
+        [this](release_output_atom, TaskId producer) {
+            self_->mail(release_output_atom_v, producer).send(simulation_unit_actor_);
+        },
+        [this](subprocess_startup_timeout_atom) {
+            if (!simulation_unit_actor_) {
+                stop("subprocess did not register before its startup deadline");
+            }
+        },
+        [this](shutdown_atom) { stop(); },
+        [this](poll_subprocess_exit_atom) { poll_exit(); }};
+}
+
+// Same-unit references resolve inside the child without a round trip to this rank.
+void Subprocess::dispatch_task(
+    TaskId id, Task task, std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
+    bool collect, caf::typed_response_promise<TaskResult> reply) {
+    for (auto& [index, producer, owner] : inputs) {
+        if (owner == self_) {
+            owner = simulation_unit_actor_;
         }
     }
-
-    // Every stop path quits after releasing the child
-    owner_->quit(std::move(reason));
-}
-
-// Mark the execution context as lost and retain its failure until cleanup finishes
-void SubprocessState::fail_task(const std::string& message) {
-    context_failed_ = true;
-    shutdown_requested_ = true;
-    keep_logs_ = paths_.has_value();
-    result_waiting_for_stop_ = make_failed_task_result(message, subprocess_error_prefix);
-    begin_stop();
-}
-
-// Allow orderly child shutdown before forcing termination, then reap without blocking
-void SubprocessState::begin_stop() {
-    if (phase_ == SubprocessPhase::stopping_subprocess) {
-        return;
-    }
-
-    if (launch_id_.has_value()) {
-        // simulation_unit_actor -> subprocess_registration_actor: release the launch ID;
-        // reject future registrations before terminating the exact owned child
-        caf::anon_mail(release_subprocess_launch_id_atom_v, *launch_id_)
-            .send(subprocess_registration_actor_);
-    }
-    phase_ = SubprocessPhase::stopping_subprocess;
-
-    if (!subprocess_pid_.has_value()) {
-        finish_stop(std::nullopt);
-        return;
-    }
-
-    // Worker exit lets child-owned executors clean up before the process returns
-    if (subprocess_worker_actor_ && shutdown_grace_period_.count() > 0) {
-        shutdown_deadline_ = std::chrono::steady_clock::now() + shutdown_grace_period_;
-        caf::anon_send_exit(subprocess_worker_actor_, caf::exit_reason::user_shutdown);
-    } else {
-        send_sigkill_to_child_process(*subprocess_pid_);
-    }
-
-    // simulation_unit_actor -> simulation_unit_actor: begin non-blocking exit polling
-    owner_->mail(poll_subprocess_exit_atom_v, *launch_id_).send(owner_);
-}
-
-// Handle a task result returned by the current child actor
-void SubprocessState::handle_task_result(SubprocessLaunchId launch_id,
-                                         TaskResult task_result) {
-    if (!launch_id_.has_value() || *launch_id_ != launch_id ||
-        phase_ != SubprocessPhase::waiting_for_task_result) {
-        return;
-    }
-
-    if (task_result.record_.status_ == TaskStatus::failed) {
-        keep_logs_ = true;
-        if (paths_) {
-            task_result.record_.message_ =
-                format_subprocess_failure(task_result.record_.message_, *paths_,
-                                          std::nullopt);
-        }
-    }
-    phase_ = SubprocessPhase::idle;
-    complete_task_response(std::move(task_result));
-}
-
-// Handle an error returned by the current child actor request
-void SubprocessState::handle_task_error(SubprocessLaunchId launch_id,
-                                        const caf::error& error) {
-    if (!launch_id_.has_value() || *launch_id_ != launch_id ||
-        phase_ != SubprocessPhase::waiting_for_task_result) {
-        return;
-    }
-
-    if (error == caf::sec::request_timeout || error == caf::sec::request_receiver_down) {
-        fail_task("subprocess actor request failed: " + caf::to_string(error));
-    } else {
-        phase_ = SubprocessPhase::idle;
-        complete_task_response(make_failed_task_result(caf::to_string(error), "CAF error"));
-    }
-}
-
-// Send the retained task to the registered child actor
-void SubprocessState::request_task_result() {
-    if (!active_task_->task_output_dir_.empty()) {
-        active_task_->task_output_dir_ =
-            std::filesystem::absolute(active_task_->task_output_dir_)
-                .lexically_normal()
-                .string();
-    }
-
-    // Launch paths are already resolved; only the child needs the payload from here
-    Task task_payload = std::move(*active_task_);
-    active_task_.reset();
-
-    const SubprocessLaunchId launch_id = *launch_id_;
-    phase_ = SubprocessPhase::waiting_for_task_result;
-
-    // simulation_unit_actor -> subprocess_worker_actor: request one task result
-    owner_->mail(caf::get_atom_v, std::move(task_payload))
-        .request(subprocess_worker_actor_, task_request_timeout_)
+    self_->mail(caf::get_atom_v, id, std::move(task), std::move(inputs), collect)
+        .request(simulation_unit_actor_, caf::infinite)
         .then(
-            // subprocess_worker_actor -> simulation_unit_actor: return the task result
-            [this, launch_id](TaskResult task_result) {
-                handle_task_result(launch_id, std::move(task_result));
+            [this, reply](TaskResult result) mutable {
+                if (stopping_) {
+                    return;
+                }
+                deadline_.dispose();
+                active_task_.reset();
+                if (result.record_.status_ == TaskStatus::failed) {
+                    keep_logs_ = true;
+                    result.record_.message_ =
+                        format_subprocess_failure(result.record_.message_, *paths_,
+                                                  std::nullopt);
+                }
+                reply.deliver(std::move(result));
             },
-            // subprocess_worker_actor -> simulation_unit_actor: report a task error
-            [this, launch_id](const caf::error& error) {
-                handle_task_error(launch_id, error);
+            [this, reply](const caf::error& error) mutable {
+                if (stopping_) {
+                    return;
+                }
+                if (error == caf::sec::request_receiver_down ||
+                    error == caf::sec::request_timeout ||
+                    error == caf::sec::broken_promise) {
+                    stop("subprocess actor request failed: " + caf::to_string(error));
+                    return;
+                }
+                deadline_.dispose();
+                active_task_.reset();
+                reply.deliver(error);
             });
 }
 
-// Start a child process with an ID reserved by the registration actor
-void SubprocessState::start_subprocess(SubprocessLaunchId launch_id) {
-    if (phase_ != SubprocessPhase::starting_subprocess) {
-        // simulation_unit_actor -> subprocess_registration_actor: release the stale ID
-        caf::anon_mail(release_subprocess_launch_id_atom_v, launch_id)
-            .send(subprocess_registration_actor_);
-        return;
-    }
-
-    launch_id_ = launch_id;
-    if (shutdown_requested_) {
-        begin_stop();
-        return;
-    }
-
+void Subprocess::start(SimulationUnitId unit_id) {
+    // One supervisor owns one child. Its CAF actor ID identifies that launch.
+    self_->system().registry().put(self_->id(), caf::actor_cast<caf::actor>(self_));
     try {
-        paths_ = make_subprocess_paths(log_directory_, active_task_->unit_id_);
-        keep_logs_ = false;
-        subprocess_pid_ = spawn_subprocess_worker(registration_->executable_,
-                                                  subprocess_registration_port_, launch_id,
-                                                  *paths_, registration_->scheduler_policy_,
-                                                  registration_->scheduler_threads_);
-
-        // simulation_unit_actor -> simulation_unit_actor: enforce the startup deadline
-        owner_->mail(subprocess_startup_timeout_atom_v, launch_id)
+        paths_ = make_subprocess_paths(log_directory_, unit_id);
+        pid_ = spawn_subprocess(registration_.executable_, port_, self_->id(), *paths_,
+                                registration_.scheduler_policy_,
+                                registration_.scheduler_threads_);
+        self_->mail(subprocess_startup_timeout_atom_v)
             .delay(subprocess_startup_timeout)
-            .send(owner_);
+            .send(self_);
     } catch (const std::exception& exception) {
-        fail_task(exception.what());
-    } catch (...) {
-        fail_task("unknown subprocess launch error");
+        stop(exception.what());
     }
 }
 
-// Handle an error returned by the launch ID reservation request
-void SubprocessState::handle_launch_id_request_error(const caf::error& error) {
-    if (phase_ != SubprocessPhase::starting_subprocess) {
+void Subprocess::stop(std::string failure) {
+    if (stopping_) {
+        return;
+    }
+    stopping_ = true;
+    failure_ = std::move(failure);
+    deadline_.dispose();
+    keep_logs_ = keep_logs_ || active_task_.has_value();
+    if (!pid_) {
+        finish(std::nullopt);
         return;
     }
 
-    if (shutdown_requested_) {
-        begin_stop();
-        return;
-    }
-
-    fail_task("failed to reserve subprocess launch ID: " + caf::to_string(error));
-}
-
-// Reserve an ID before launching a child that can register with the parent
-void SubprocessState::request_subprocess_launch_id() {
-    phase_ = SubprocessPhase::starting_subprocess;
-    const caf::actor simulation_unit_actor = owner_;
-
-    // simulation_unit_actor -> subprocess_registration_actor: reserve one launch ID
-    owner_->mail(reserve_subprocess_launch_id_atom_v, simulation_unit_actor)
-        .request(subprocess_registration_actor_, caf::infinite)
-        .then(
-            // subprocess_registration_actor -> simulation_unit_actor: return a launch ID
-            [this](SubprocessLaunchId launch_id) { start_subprocess(launch_id); },
-            // subprocess_registration_actor -> simulation_unit_actor: report an ID error
-            [this](const caf::error& error) { handle_launch_id_request_error(error); });
-}
-
-caf::result<TaskResult> SubprocessState::execute(const Task& task) {
-    if (response_promise_.pending() || shutdown_requested_) {
-        return caf::make_error(caf::sec::runtime_error,
-                               "subprocess unit is busy or shutting down");
-    }
-
-    // Retain the execution request while the child starts or runs its operation
-    response_promise_ = owner_->make_response_promise<TaskResult>();
-    active_task_ = task;
-
-    if (subprocess_worker_actor_) {
-        request_task_result();
+    // One deadline covers the active call, executor destruction, and process exit.
+    if (simulation_unit_actor_ && grace_period_.count() > 0) {
+        shutdown_deadline_ = std::chrono::steady_clock::now() + grace_period_;
+        caf::anon_mail(shutdown_atom_v).urgent().send(simulation_unit_actor_);
     } else {
-        request_subprocess_launch_id();
+        send_sigkill_to_child_process(*pid_);
     }
-
-    // The member retains the reply while caf::result carries only a delegated marker
-    return response_promise_;
+    poll_exit();
 }
 
-void SubprocessState::accept_registration(SubprocessLaunchId launch_id,
-                                          const caf::actor& subprocess_worker_actor) {
-    if (!launch_id_.has_value() || *launch_id_ != launch_id ||
-        phase_ != SubprocessPhase::starting_subprocess) {
-        return;
-    }
-
-    subprocess_worker_actor_ = subprocess_worker_actor;
-
-    // subprocess_worker_actor -> simulation_unit_actor: report actor termination
-    owner_->monitor(subprocess_worker_actor, [this, launch_id](const caf::error& reason) {
-        handle_worker_termination(launch_id, reason);
-    });
-
-    request_task_result();
-}
-
-void SubprocessState::expire_startup(SubprocessLaunchId launch_id) {
-    if (!launch_id_.has_value() || *launch_id_ != launch_id ||
-        phase_ != SubprocessPhase::starting_subprocess) {
-        return;
-    }
-
-    fail_task("subprocess did not register before its startup deadline");
-}
-
-void SubprocessState::poll_for_subprocess_exit(SubprocessLaunchId launch_id) {
-    if (!launch_id_.has_value() || *launch_id_ != launch_id ||
-        phase_ != SubprocessPhase::stopping_subprocess) {
-        return;
-    }
-
+void Subprocess::poll_exit() {
     try {
-        // Poll and reap the process identified by subprocess_pid_ without blocking
-        const std::optional<int> wait_status =
-            poll_for_child_process_exit_status(*subprocess_pid_);
-        if (wait_status.has_value()) {
-            finish_stop(wait_status);
+        if (const auto status = poll_for_child_process_exit_status(*pid_)) {
+            finish(status);
             return;
         }
-
-        // One deadline covers the active call, executor destruction, and process exit
         if (shutdown_deadline_ && std::chrono::steady_clock::now() >= *shutdown_deadline_) {
-            send_sigkill_to_child_process(*subprocess_pid_);
+            send_sigkill_to_child_process(*pid_);
             shutdown_deadline_.reset();
         }
-
-        // simulation_unit_actor -> simulation_unit_actor: poll the same child again
-        owner_->mail(poll_subprocess_exit_atom_v, launch_id)
+        self_->mail(poll_subprocess_exit_atom_v)
             .delay(subprocess_exit_poll_interval)
-            .send(owner_);
-    } catch (const std::system_error& exception) {
-        if (exception.code().value() == ECHILD) {
-            finish_stop(std::nullopt);
-            return;
+            .send(self_);
+    } catch (const std::system_error& error) {
+        if (error.code().value() != ECHILD) {
+            throw;
         }
-        throw;
+        finish(std::nullopt);
     }
 }
 
-void SubprocessState::shutdown() {
-    shutdown_requested_ = true;
-
-    if (response_promise_.pending() && !result_waiting_for_stop_.has_value()) {
-        keep_logs_ = paths_.has_value();
-        result_waiting_for_stop_ =
-            make_failed_task_result("worker shut down before subprocess task completed",
-                                    subprocess_error_prefix);
-    }
-
-    if (phase_ == SubprocessPhase::starting_subprocess && !launch_id_.has_value()) {
+// Notify the job only after the process has exited and diagnostics are complete.
+void Subprocess::finish(std::optional<int> wait_status) {
+    pid_.reset();
+    if (!failure_.empty()) {
+        if (paths_) {
+            failure_ = format_subprocess_failure(failure_, *paths_, wait_status);
+        }
+        self_->quit(caf::make_error(caf::sec::request_receiver_down, failure_));
         return;
     }
-
-    begin_stop();
+    if (paths_ && !keep_logs_) {
+        remove_subprocess_files(*paths_);
+    }
+    self_->quit();
 }
 
 } // namespace miaow::core
@@ -791,31 +607,6 @@ bool TaskExecutorRegistry::has_subprocess_executor() const {
         }
     }
     return false;
-}
-
-bool TaskExecutorRegistry::is_subprocess(TaskExecutorId task_executor_id) const {
-    const auto registration = registrations_.find(task_executor_id);
-    return registration != registrations_.end() &&
-           std::holds_alternative<TaskExecutorRegistry::SubprocessRegistration>(
-               registration->second);
-}
-
-std::unique_ptr<TaskExecutor>
-TaskExecutorRegistry::make_executor(TaskExecutorId task_executor_id,
-                                    core::SubprocessState& subprocess_state) const {
-    const auto registration = registrations_.find(task_executor_id);
-    if (registration == registrations_.end()) {
-        return nullptr;
-    }
-
-    if (const auto* factory =
-            std::get_if<TaskExecutorRegistry::TaskExecutorFactory>(&registration->second)) {
-        return (*factory)();
-    }
-
-    subprocess_state.registration_ =
-        &std::get<SubprocessRegistration>(registration->second);
-    return std::make_unique<core::SubprocessTaskExecutor>(subprocess_state);
 }
 
 TaskExecutorId TaskExecutorRegistry::add_subprocess(std::string subprocess_executable,
@@ -857,31 +648,25 @@ int run_subprocess_worker(
         config.load<caf::io::middleman>();
         caf::actor_system actor_system(config);
 
-        // The worker remains local until CAF serializes its handle to the parent
-        const caf::actor subprocess_worker_actor =
-            actor_system.spawn(caf::actor_from_state<core::SubprocessWorker>,
-                               std::move(task_handler));
         caf::expected<caf::actor> subprocess_registration_actor =
             actor_system.middleman().remote_actor(registration.host_, registration.port_);
         if (!subprocess_registration_actor) {
-            // subprocess_main -> subprocess_worker_actor: stop after connection failure;
-            // prevent actor_system from waiting for the local worker during unwinding
-            caf::anon_send_exit(subprocess_worker_actor, caf::exit_reason::user_shutdown);
             throw std::runtime_error("failed to connect to parent registration actor: " +
                                      caf::to_string(subprocess_registration_actor.error()));
         }
 
-        // Keep the subprocess alive until the worker has returned
+        // Only the child constructs the executor and retains the unit's outputs.
+        const caf::actor simulation_unit_actor = actor_system.spawn(
+            caf::actor_from_state<SimulationUnit>,
+            [handler = std::move(task_handler)]() mutable {
+                return std::make_unique<core::SubprocessTaskExecutor>(std::move(handler));
+            },
+            std::nullopt, *subprocess_registration_actor);
         caf::scoped_actor self{actor_system};
-
-        // subprocess_scoped_actor -> subprocess_registration_actor: register the worker;
-        // sending the local handle creates its corresponding proxy in the parent system
-        self->mail(core::register_subprocess_worker_atom_v, registration.launch_id_,
-                   subprocess_worker_actor)
+        self->mail(core::register_subprocess_unit_atom_v, registration.launch_id_,
+                   simulation_unit_actor)
             .send(*subprocess_registration_actor);
-
-        // This blocks only the child main thread, never its CAF scheduler thread
-        self->wait_for(subprocess_worker_actor);
+        self->wait_for(simulation_unit_actor);
         return 0;
     } catch (const std::exception& exception) {
         core::write_subprocess_error(exception.what());

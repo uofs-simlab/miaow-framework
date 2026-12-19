@@ -147,8 +147,7 @@ void Runtime::start_actor_system() try {
     caf::actor subprocess_registration_actor;
     std::uint16_t subprocess_registration_port = 0;
     if (needs_subprocess_listener) {
-        subprocess_registration_actor =
-            actor_system_->spawn(caf::actor_from_state<core::SubprocessRegistration>);
+        subprocess_registration_actor = actor_system_->spawn(core::subprocess_registration);
         const caf::expected<std::uint16_t> port =
             actor_system_->middleman().publish(subprocess_registration_actor, 0,
                                                core::subprocess_registration_host);
