@@ -124,6 +124,10 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
         distributed_ = std::make_unique<core::DistributedRuntime>();
     }
 #endif
+    start_actor_system();
+}
+
+void Runtime::start_actor_system() try {
     if (is_coordinator()) {
         run_directory_ = allocate_run_directory(runtime_options_);
     }
@@ -137,8 +141,9 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
         actor_system_config_->set("caf.scheduler.policy",
                                   *runtime_options_.caf_scheduler_policy_);
     }
-    const bool needs_listener = task_executor_registry_->has_subprocess_executor();
-    if (needs_listener || process_count() > 1) {
+    const bool needs_subprocess_listener =
+        task_executor_registry_->has_subprocess_executor();
+    if (needs_subprocess_listener || process_count() > 1) {
         actor_system_config_->load<caf::io::middleman>();
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
@@ -155,7 +160,7 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
     // Children connect back to this one Runtime-local actor through the middleman
     caf::actor subprocess_registration_actor;
     std::uint16_t subprocess_registration_port = 0;
-    if (needs_listener) {
+    if (needs_subprocess_listener) {
         subprocess_registration_actor =
             actor_system_->spawn(caf::actor_from_state<core::SubprocessRegistration>);
         const caf::expected<std::uint16_t> port =
@@ -178,6 +183,14 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
                              subprocess_registration_actor, subprocess_registration_port,
                              &next_job_id_, &pending_results_mutex_, &pending_jobs_,
                              &pending_workflows_);
+} catch (const std::exception& exception) {
+#ifdef MIAOW_USE_PMIX
+    // Peers may be waiting in the PMIx collective even before CAF registration.
+    if (process_count() > 1) {
+        core::PmixSession::abort(exception.what());
+    }
+#endif
+    throw;
 }
 
 // Request actor shutdown before releasing the shared actor system

@@ -1196,6 +1196,8 @@ class Runtime {
     }
 
   private:
+    void start_actor_system();
+
     // Application promises for root jobs submitted through Runtime::submit_job()
     using PendingJobs = std::unordered_map<JobId, std::promise<JobRecord>>;
 

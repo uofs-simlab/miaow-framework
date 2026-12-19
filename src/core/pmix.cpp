@@ -30,7 +30,8 @@ PmixSession::PmixSession() {
         hostname_ = get_value(process, PMIX_HOSTNAME)->data.string;
         process.rank = PMIX_RANK_WILDCARD;
         process_count_ = get_value(process, PMIX_JOB_SIZE)->data.uint32;
-    } catch (...) {
+    } catch (const std::exception& exception) {
+        abort(exception.what());
         PMIx_Finalize(nullptr, 0);
         throw;
     }
