@@ -27,6 +27,8 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
+option(MIAOW_USE_PMIX "Enable distributed execution with PMIx" OFF)
+
 # Build framework and example regression tests in top-level development builds
 set(miaow_build_tests OFF)
 if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
@@ -271,6 +273,13 @@ if(CMAKE_DL_LIBS)
 endif()
 set_property(TARGET miaow PROPERTY INTERFACE_LINK_LIBRARIES
     "${miaow_interface_link_libraries}")
+
+if(MIAOW_USE_PMIX)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PMIX REQUIRED IMPORTED_TARGET pmix)
+    target_link_libraries(miaow PRIVATE PkgConfig::PMIX)
+    target_compile_definitions(miaow PRIVATE MIAOW_USE_PMIX)
+endif()
 
 set(MIAOW_SUBPROCESS_PATH
     "${PROJECT_BINARY_DIR}/miaow_subprocess${CMAKE_EXECUTABLE_SUFFIX}")
