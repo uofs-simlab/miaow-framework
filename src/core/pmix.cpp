@@ -17,7 +17,7 @@ static void check_pmix(pmix_status_t status, const char* operation) {
 static auto get_value(const pmix_proc_t& process, const char* key) {
     pmix_value_t* value = nullptr;
     check_pmix(PMIx_Get(&process, key, nullptr, 0, &value), key);
-    auto release = [](pmix_value_t* p) { PMIx_Value_free(p, 1); };
+    auto release = [](pmix_value_t* p) { PMIX_VALUE_RELEASE(p); };
     return std::unique_ptr<pmix_value_t, decltype(release)>(value);
 }
 
@@ -67,15 +67,14 @@ PmixSession::exchange_endpoint(std::uint16_t port) const {
     // Collect the port on every node before workers connect.
     pmix_info_t collect{};
     bool enabled = true;
-    check_pmix(PMIx_Info_load(&collect, PMIX_COLLECT_DATA, &enabled, PMIX_BOOL),
-               "PMIx_Info_load");
+    PMIX_INFO_LOAD(&collect, PMIX_COLLECT_DATA, &enabled, PMIX_BOOL);
     check_pmix(PMIx_Fence(nullptr, 0, &collect, 1), "PMIx_Fence");
     if (rank_ == 0) {
         return {hostname_, port};
     }
 
     pmix_proc_t coordinator{};
-    PMIx_Load_procid(&coordinator, namespace_.c_str(), 0);
+    PMIX_LOAD_PROCID(&coordinator, namespace_.c_str(), 0);
     std::string host = listen_address_ ? listen_address_
                                        : get_value(coordinator, PMIX_HOSTNAME)->data.string;
     return {host, get_value(coordinator, key)->data.uint16};
