@@ -41,7 +41,23 @@ With ``MIAOW_USE_PMIX=ON``, MIAOW detects a PMIx launch through ``PMIX_NAMESPACE
 
 In a multi-process run, rank zero shares its CAF registration port through PMIx. Each other process connects to the coordinator and supplies its ``process_manager_actor`` handle. The coordinator requests a rank from each handle before printing the rank and hostname table. Registration has a 60-second deadline after endpoint exchange. Use a trusted network that allows TCP connections between the participating processes. CAF messages are unencrypted.
 
-Jobs and simulation units run on the coordinator. Other processes wait until the coordinator destroys its ``Runtime``. The coordinator waits for jobs to stop before closing its process manager. Each process releases its CAF actor system before finalizing PMIx.
+Job and workflow actors run on rank zero. While the main thread on each other rank waits in ``wait_for_shutdown()``, its CAF scheduler runs simulation units. The coordinator waits for jobs to stop before closing its process manager. Each process releases its CAF actor system before finalizing PMIx.
+
+Simulation unit placement
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Pass a rank to ``Job::add_unit()`` to select a process. For example, in a two-process run, the following units execute on different ranks:
+
+.. code-block:: cpp
+
+   miaow::SimulationUnitId source = job.add_unit("source", executor_id, 0);
+   miaow::SimulationUnitId receiver = job.add_unit("receiver", executor_id, 1);
+
+Omit the rank for automatic placement. The orchestrator assigns these units in round-robin order across all jobs, starting at rank zero, as it receives requests for their first tasks. Explicit assignments leave the next automatic rank unchanged. A rank outside the launch fails the job when the unit first needs an actor.
+
+The selected process manager starts one simulation-unit actor using that process's executor registry. All subsequent tasks for the unit use the same actor. Consumers request outputs from producer actors using CAF handles. CAF attempts to connect the processes directly and can route messages through the coordinator.
+
+Make model libraries and input paths available on each process that uses them. For file outputs, the target directory must be accessible from the process writing the files. MIAOW does not copy files between nodes.
 
 Workflow execution
 ------------------
@@ -380,7 +396,9 @@ The record contains the job ID, the library version, a summary of task counts an
 
 ``miaow::to_json()`` in ``miaow_io.hpp`` converts a ``caf::config_value`` to ``nlohmann::json``. Lists and dictionaries become JSON arrays and objects. Durations become strings of signed nanoseconds followed by ``ns``; URIs become strings.
 
-``profile.units`` lists each unit's ID, label, and executor ID, including removed units. ``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, and completion offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
+``profile.units`` lists each unit's ID, label, and executor ID, including removed units. In multi-process runs, ``process_rank`` identifies the explicitly requested rank or the rank assigned on first dispatch. Units awaiting automatic placement omit this field. For the first task on a unit, the dispatch offset is recorded before actor creation.
+
+``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, and completion offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
 
 Each completed record includes ``miaow_version``, captured when the library is built. This uses Git's description relative to a reachable version tag, such as ``v0.3.0-5-gabc1234-dirty``: the tag, number of additional commits, abbreviated commit hash, and ``-dirty`` for tracked edits. An exact clean tag reports only the tag; a history without a matching tag reports an abbreviated hash.
 
@@ -393,5 +411,5 @@ Builds without usable Git metadata retain the configured numeric version. Rebuil
 Limitations
 -----------
 
-- Subprocess actors currently run on the same host. Distributed-memory parallelism across multiple nodes is planned.
+- Each subprocess runs on the same host as its simulation-unit actor.
 - MIAOW has been tested on Linux and macOS. Microsoft Windows is not currently supported, and there are no immediate plans to support it.
