@@ -106,7 +106,11 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
       runtime_options_(std::move(options)) {
     // initialize CAF global meta objects exactly once in a thread-safe way
     initialize_caf_once();
+    distributed_ = std::make_unique<core::DistributedRuntime>();
+    start_actor_system();
+}
 
+void Runtime::start_actor_system() try {
     // Require registered task executors before starting the runtime
     if (task_executor_registry_->empty()) {
         throw std::invalid_argument("Runtime requires at least one TaskExecutor");
@@ -118,11 +122,7 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
         !core::is_scheduler_policy(*runtime_options_.caf_scheduler_policy_)) {
         throw std::invalid_argument("caf_scheduler_policy must be sharing or stealing");
     }
-    distributed_ = std::make_unique<core::DistributedRuntime>();
-    start_actor_system();
-}
 
-void Runtime::start_actor_system() try {
     if (is_coordinator()) {
         run_directory_ = allocate_run_directory(runtime_options_);
     }
