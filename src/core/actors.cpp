@@ -638,8 +638,9 @@ void SimulationUnit::fetch_inputs(
             .then(
                 [this, task_id, task = std::move(task), inputs = std::move(inputs),
                  consumer_argument_index, deliver_output_to_job,
-                 reply](caf::config_value value) mutable {
-                    task.args_[consumer_argument_index] = std::move(value);
+                 reply](std::optional<caf::config_value> value) mutable {
+                    task.args_[consumer_argument_index] =
+                        std::move(value).value_or(caf::config_value{});
                     fetch_inputs(task_id, std::move(task), std::move(inputs),
                                  deliver_output_to_job, reply);
                 },
@@ -699,13 +700,17 @@ caf::behavior SimulationUnit::make_behavior() {
                 return reply;
             },
             [this](core::fetch_output_atom,
-                   TaskId producer) -> caf::result<caf::config_value> {
+                   TaskId producer) -> caf::result<std::optional<caf::config_value>> {
                 const auto found = task_outputs_.find(producer);
                 if (found == task_outputs_.end()) {
                     return caf::make_error(caf::sec::invalid_argument,
                                            "task output unavailable");
                 }
-                return found->second;
+                // CAF cannot decode a bare null config_value across processes.
+                if (found->second == caf::config_value{}) {
+                    return std::optional<caf::config_value>{};
+                }
+                return std::optional<caf::config_value>{found->second};
             },
             [this](core::release_output_atom, TaskId producer) {
                 task_outputs_.erase(producer);

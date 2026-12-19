@@ -63,6 +63,7 @@ CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::core::WorkflowSub
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, submit_child_atom, "subchild")
 // Unit-local execution and producer-owned task outputs.
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, execute_task_atom, "execute")
+CAF_ADD_TYPE_ID(miaow_internal_module, (std::optional<caf::config_value>))
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, fetch_output_atom, "fetchout")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, release_output_atom, "releaseout")
 CAF_ADD_TYPE_ID(miaow_internal_module,

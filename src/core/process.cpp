@@ -460,11 +460,12 @@ caf::behavior Subprocess::make_behavior() {
             },
             [this](fetch_output_atom, TaskId producer) {
                 // Keep the promise here so a killed child cannot strand the consumer.
-                auto reply = self_->make_response_promise<caf::config_value>();
+                auto reply =
+                    self_->make_response_promise<std::optional<caf::config_value>>();
                 self_->mail(fetch_output_atom_v, producer)
                     .request(simulation_unit_actor_, caf::infinite)
                     .then(
-                        [reply](caf::config_value value) mutable {
+                        [reply](std::optional<caf::config_value> value) mutable {
                             reply.deliver(std::move(value));
                         },
                         [reply](const caf::error& error) mutable { reply.deliver(error); });

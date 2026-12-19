@@ -7,6 +7,17 @@
 #include "../examples/10_model_coupling/model_coupling.hpp"
 #include "miaow_io.hpp"
 
+// A successful task may return null, including when another rank consumes its output.
+class NullOutputExecutor final : public miaow::TaskExecutor {
+  public:
+    caf::result<miaow::TaskResult> execute(const miaow::Task& task) override {
+        if (task.operation_ == "consume" && task.args_.at(0) != caf::config_value{}) {
+            return miaow::make_failed_task_result("expected a null output");
+        }
+        return miaow::TaskResult{miaow::TaskStatus::succeeded, ""};
+    }
+};
+
 int main(int argc, char* argv[]) {
     using miaow::examples::model_coupling::make_job;
 
@@ -23,6 +34,7 @@ int main(int argc, char* argv[]) {
     const miaow::TaskExecutorId heat =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
     const miaow::TaskExecutorId isolated_heat = registry.add_subprocess(argv[0]);
+    const miaow::TaskExecutorId null_output = registry.add<NullOutputExecutor>();
     miaow::RuntimeOptions options{2};
     options.output_root_ = argv[1];
     miaow::Runtime runtime(registry, options);
@@ -63,7 +75,16 @@ int main(int argc, char* argv[]) {
     };
 
     if (runtime.process_count() == 2) {
-        return check_job(make_job(heat, config), 0, 1) ? 0 : 1;
+        if (!check_job(make_job(heat, config), 0, 1)) {
+            return 1;
+        }
+        miaow::Job job;
+        const miaow::SimulationUnitId source = job.add_unit("source", null_output, 1);
+        const miaow::SimulationUnitId receiver = job.add_unit("receiver", null_output, 0);
+        const miaow::TaskId id = job.add_task(source, "produce");
+        job.add_task(receiver, "consume", miaow::output_of(id));
+        miaow::JobHandle handle = runtime.submit_job(std::move(job));
+        return miaow::all_tasks_succeeded(handle.get()) ? 0 : 1;
     }
 
     // Transfer between two non-coordinator ranks, then check that explicit placement
