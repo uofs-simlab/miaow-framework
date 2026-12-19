@@ -143,13 +143,6 @@ void Runtime::start_actor_system() try {
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
 
-    if (process_count() > 1) {
-        distributed_->connect(*actor_system_);
-        if (!is_coordinator()) {
-            return;
-        }
-    }
-
     // Children connect back to this one Runtime-local actor through the middleman
     caf::actor subprocess_registration_actor;
     std::uint16_t subprocess_registration_port = 0;
@@ -169,13 +162,21 @@ void Runtime::start_actor_system() try {
         subprocess_registration_port = *port;
     }
 
+    if (process_count() > 1) {
+        distributed_->connect(*actor_system_, task_executor_registry_, runtime_options_,
+                              subprocess_registration_actor, subprocess_registration_port);
+        if (!is_coordinator()) {
+            return;
+        }
+    }
+
     // Spawn the shared orchestrator for job and workflow submission and completion
     orchestrator_actor_ =
         actor_system_->spawn(caf::actor_from_state<core::Orchestrator>, runtime_options_,
                              run_directory_, task_executor_registry_,
                              subprocess_registration_actor, subprocess_registration_port,
-                             &next_job_id_, &pending_results_mutex_, &pending_jobs_,
-                             &pending_workflows_);
+                             distributed_.get(), &next_job_id_, &pending_results_mutex_,
+                             &pending_jobs_, &pending_workflows_);
 } catch (const std::exception& exception) {
     // Peers may be waiting in the PMIx collective even before CAF registration.
     if (process_count() > 1) {
@@ -401,7 +402,8 @@ void Job::set_controller(std::unique_ptr<JobController> controller) {
 }
 
 // Prepare unit state without constructing an executor or starting an actor
-SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_id) {
+SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_id,
+                               std::optional<ProcessRank> rank) {
     if (feature_id.empty()) {
         throw std::invalid_argument("unit feature_id must not be empty");
     }
@@ -416,7 +418,7 @@ SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_i
     }
     const SimulationUnitId unit_id = static_cast<SimulationUnitId>(units_.size());
     units_.emplace_back(
-        UnitBinding{std::move(feature_id), executor_id, caf::actor{}, std::nullopt});
+        UnitBinding{std::move(feature_id), executor_id, rank, caf::actor{}, std::nullopt});
     return unit_id;
 }
 
