@@ -18,13 +18,22 @@ class NullOutputExecutor final : public miaow::TaskExecutor {
     }
 };
 
-int main(int, char* argv[]) {
+int main(int argc, char* argv[]) {
     using miaow::examples::model_coupling::make_job;
+
+    // CTest passes only the reference directory. Child launches receive CAF options.
+    if (argc > 2) {
+        miaow::StaticBmiTaskExecutor<BmiHeat> model;
+        return miaow::run_subprocess_worker(argc, argv, [&](const miaow::Task& task) {
+            return model.execute(task);
+        });
+    }
 
     // Register the heat model on every rank before starting the runtime.
     miaow::TaskExecutorRegistry registry;
     const miaow::TaskExecutorId heat =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
+    const miaow::TaskExecutorId isolated_heat = registry.add_subprocess(argv[0]);
     const miaow::TaskExecutorId null_output = registry.add<NullOutputExecutor>();
     miaow::RuntimeOptions options{2};
     options.output_root_ = argv[1];
@@ -82,6 +91,7 @@ int main(int, char* argv[]) {
     // leaves the round-robin order unchanged and automatic placement spans jobs.
     const bool passed = check_job(make_job(heat, config, 1, 2), 1, 2) &&
                         check_job(make_job(heat, config), 0, 1) &&
-                        check_job(make_job(heat, config), 2, 0);
+                        check_job(make_job(heat, config), 2, 0) &&
+                        check_job(make_job(isolated_heat, config, 1, 2), 1, 2);
     return passed ? 0 : 1;
 }

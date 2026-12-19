@@ -14,7 +14,7 @@ A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, suc
 
 The coordinator's orchestrator spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
 
-A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers in a single-process runtime. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
+A simulation-unit actor owns its executor and saved outputs wherever it runs. For an isolated unit, the selected rank launches a child process to host the actor. The diagram shows both execution modes and two optional workflow layers on one rank. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
 
 .. mermaid:: diagrams/orchestration.mmd
    :alt: MIAOW actor hierarchy showing nested workflows, jobs, and simulation units
@@ -55,9 +55,9 @@ Pass a rank to ``Job::add_unit()`` to select a process. For example, in a two-pr
 
 Omit the rank for automatic placement. The orchestrator assigns these units in round-robin order across all jobs, starting at rank zero, as it receives requests for their first tasks. Explicit assignments leave the next automatic rank unchanged. A rank outside the launch fails the job when the unit first needs an actor.
 
-The selected process manager starts one simulation-unit actor using that process's executor registry. All subsequent tasks for the unit use the same actor.
+The selected process manager uses its local executor registry to start the unit on that rank or in a child process. In both cases, all tasks for the unit use the same simulation-unit actor.
 
-Consumers request outputs directly from producer actors. Units on the same rank communicate locally. Each rank already has a connection to rank zero. For a transfer between two other ranks, the job waits for a direct connection before dispatching the consumer. The lower rank initiates the connection to the higher rank, regardless of which unit produces the output. CAF reuses that connection for subsequent transfers. Two nonzero ranks that never exchange outputs need no direct connection.
+Consumers request outputs from producer actors. For isolated units, the supervising rank forwards requests to the child. Units on the same rank communicate locally. Each rank already has a connection to rank zero. For a transfer between two other ranks, the job waits for a direct connection before dispatching the consumer. The lower rank initiates the connection to the higher rank, regardless of which unit produces the output. CAF reuses that connection for subsequent transfers. Two nonzero ranks that never exchange outputs need no direct connection.
 
 Rank zero schedules tasks and receives completion records. If the job calls ``request_output()``, the producer also sends that output to rank zero.
 
@@ -125,7 +125,7 @@ A unit's ``TaskExecutorId`` selects an executor registered through ``TaskExecuto
 
    * - Registration
      - Task executor
-     - Task code runs in
+     - Actor and executor run in
    * - ``add<MyTaskExecutor>(...)``
      - ``MyTaskExecutor``
      - Parent process
@@ -133,7 +133,7 @@ A unit's ``TaskExecutorId`` selects an executor registered through ``TaskExecuto
      - ``SubprocessTaskExecutor``
      - Child process
 
-The unit's executor object remains in the parent process in both cases. ``SubprocessTaskExecutor`` forwards tasks to a child process, as described under :ref:`subprocess-execution`.
+The child uses ``SubprocessTaskExecutor`` to call the handler supplied to ``run_subprocess_worker()``. See :ref:`subprocess-execution`.
 
 Task dependencies and output references
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -223,7 +223,7 @@ The sequence below shows one job with one unit in a single-process runtime. Open
    :alt: Job submission, lazy unit creation, repeated tasks, and completion
    :align: center
 
-When no tasks are queued or running and the controller adds no more tasks, the job actor tells each simulation-unit actor to shut down and waits for all of them to terminate. It then calls ``JobController::finalize()``. The orchestrator delivers the ``JobRecord`` through the caller's ``JobHandle`` future or to the parent workflow's callback.
+When no tasks are queued or running and the controller adds no more tasks, the job actor tells each unit or its supervisor to shut down and waits for all of them to terminate. It then calls ``JobController::finalize()``. The orchestrator delivers the ``JobRecord`` through the caller's ``JobHandle`` future or to the parent workflow's callback.
 
 Job controllers
 ---------------
@@ -262,21 +262,21 @@ Subprocess execution
 
 Subprocess execution gives each unit a separate address space. Models that use process-global state can therefore run concurrently without sharing that state. MIAOW can also stop a timed-out task by terminating its child process.
 
-Registering an executable with ``TaskExecutorRegistry::add_subprocess()`` selects ``SubprocessTaskExecutor`` for units using that registration. Each such unit launches its own child for its first task and reuses it for later tasks. The executor sends each ``Task`` to a worker actor in the child, where a handler performs the computation and returns a ``TaskResult``. The unit actor retains the returned value in the parent process and sends the job its completion record, including a copy of the value only when requested.
+For each unit registered with ``TaskExecutorRegistry::add_subprocess()``, the selected rank starts a ``subprocess_actor`` on first dispatch. This actor launches and supervises one child. The child runs the same ``SimulationUnit`` as an in-process unit. It resolves inputs, calls the handler, and saves each output under its task ID. The job receives a completion record and any output explicitly requested with ``Job::request_output()``.
 
 By default, each child's CAF actor system uses one scheduler thread with the ``sharing`` policy, which sleeps while idle. To override those settings for the children created from a registration, use ``add_subprocess(executable, "stealing", 2)`` or supply another supported policy and positive thread count. The child's model handler still executes its tasks serially.
 
 Each child writes stdout and stderr to ``unit_<unit_id>_stdout.log`` and ``unit_<unit_id>_stderr.log``, using the job's unit ID. The same files capture output across all tasks executed by that child.
 
-``SubprocessState`` manages the child's launch, communication, and termination inside the unit actor. The unit actor can process messages while waiting for the child; it does not block a parent scheduler thread for the duration of the computation.
+Other ranks address the supervisor through their existing CAF connections. The supervisor forwards task, output, and release requests to the child over loopback. A synchronous handler can delay requests for earlier outputs until the call returns. The child uses no additional PMIx rank.
 
 Registration and reuse
 ^^^^^^^^^^^^^^^^^^^^^^
 
-Before the first task can execute, the parent needs the child worker's actor handle to send it messages. The child registers that handle with ``subprocess_registration_actor``, which routes it to the unit that launched the child. The unit then sends the waiting task. Later tasks reuse the same child and handler, invoked serially once per task.
+The supervisor passes its CAF actor ID and the registration port to the child. The child sends the ID and its simulation-unit handle to ``subprocess_registration_actor``. The registration actor looks up the supervisor in the local CAF registry and forwards the handle. The supervisor can then send the first task. Later tasks reuse that handle.
 
 .. mermaid:: diagrams/subprocess_registration.mmd
-   :alt: Subprocess launch, worker registration, and first task response
+   :alt: Subprocess launch, simulation-unit registration, and first task response
    :align: center
 
 .. _custom-subprocess-executables:
@@ -296,7 +296,7 @@ An executable supplies the computation that runs in the child. MIAOW provides a 
    const miaow::SimulationUnitId unit = job.add_unit("custom", custom_executor_id);
    job.add_task(unit, "run", "input");
 
-The executable links against MIAOW and supplies a callable accepting ``const Task&`` and returning ``TaskResult`` or ``caf::result<TaskResult>``. Plain ``TaskResult`` callbacks convert implicitly to the worker's result type. ``run_subprocess_worker()`` registers the worker with the parent and invokes this callable serially for each task it receives:
+The executable links against MIAOW and supplies a callable accepting ``const Task&`` and returning ``TaskResult`` or ``caf::result<TaskResult>``. Plain ``TaskResult`` callbacks convert implicitly to the worker's result type. ``run_subprocess_worker()`` registers the simulation unit with the parent and invokes this callable serially for each task it receives:
 
 .. code-block:: cpp
 
@@ -314,11 +314,11 @@ The executable links against MIAOW and supplies a callable accepting ``const Tas
 Cleanup
 ^^^^^^^
 
-When the child returns a failed ``TaskResult``, the unit keeps the child available for later tasks and retains its diagnostic files. If child startup fails, the child terminates unexpectedly, or a task times out, the unit stops and reports ``UnitFailure``. Unit removal and job completion also stop the child.
+When an operation returns a failed ``TaskResult``, the supervisor retains the logs and the child remains available for later tasks. If child startup fails, the child terminates unexpectedly, or a task times out, the unit stops and reports ``UnitFailure``. Unit removal and job completion also stop the child.
 
-``SubprocessState`` requests orderly CAF worker exit, allowing the active synchronous handler to return before ``run_subprocess_worker()`` returns and child-owned resources are destroyed. ``RuntimeOptions::subprocess_shutdown_grace_period_`` defaults to 5 seconds and covers the active call, resource cleanup, and process exit. Set it to a non-positive duration for immediate forced termination. A child without a registered worker is forcibly terminated because it cannot receive the exit request.
+The supervisor requests orderly shutdown of the simulation unit, allowing the active synchronous handler to return before ``run_subprocess_worker()`` returns and child-owned resources are destroyed. ``RuntimeOptions::subprocess_shutdown_grace_period_`` defaults to 5 seconds and covers the active call, resource cleanup, and process exit. Set it to a non-positive duration for immediate forced termination. A child that has yet to register is forcibly terminated because it cannot receive the exit request.
 
-The sequence shows shutdown of a ``SubprocessTaskExecutor`` unit that has launched a child. ``SubprocessState`` polls for process exit without blocking a scheduler thread. If the fixed grace deadline expires, it sends ``SIGKILL`` and continues polling. Repeated shutdown requests do not extend the deadline. The unit actor quits only after the child is reaped. A task timeout or unexpected child termination follows the same cleanup steps.
+The supervisor polls for process exit without blocking a scheduler thread. If the grace period expires, the supervisor sends ``SIGKILL`` and continues polling. Repeated shutdown requests do not extend the deadline. The job waits for the supervisor to reap the child before releasing the task slot or reporting unit failure.
 
 .. mermaid:: diagrams/subprocess_cleanup.mmd
    :alt: Orderly child shutdown, forced termination after a grace period, and non-blocking reaping
@@ -339,9 +339,9 @@ The callback receives the affected records and the ``UnitFailure`` together. Asy
 Timeouts
 ^^^^^^^^
 
-The job deadline covers input retrieval, including a wait for a producer to finish a synchronous operation before it can serve an earlier output. Once all inputs are ready, an in-process unit schedules a timeout message for the job actor immediately before it calls the executor. The job can then fail the unit even while the executor is still running. When the unit handles the executor's reply, it cancels the timer before storing the output in ``SimulationUnit::task_outputs_`` or returning a requested output to the job. For subprocess tasks, the child request timeout starts when the parent sends the operation to its worker.
+The job deadline covers input retrieval, including a wait for a producer to finish a synchronous operation before it can serve an earlier output. Once all inputs are ready, an in-process unit schedules a timeout message for the job actor immediately before it calls the executor. The job can then fail the unit even while the executor is still running. When the unit handles the executor's reply, it cancels the timer before storing the output in ``SimulationUnit::task_outputs_`` or returning a requested output to the job. For subprocess tasks without input references, the supervisor starts the timer when it sends the task to the child. Otherwise, the child signals the supervisor to start the timer after resolving the references. The supervisor cancels the timer when the child replies.
 
-A task timeout makes its unit unavailable and is reported to the controller as a ``UnitFailure``. At a job timeout, the job actor marks all unfinished tasks as failed and tells each simulation-unit actor to shut down. The controller cannot extend this deadline. Task records created because of the job timeout are not passed to ``callback()``; ``finalize()`` can return output based on earlier callbacks.
+A task timeout makes its unit unavailable and is reported to the controller as a ``UnitFailure``. At a job timeout, the job actor marks all unfinished tasks as failed and tells each unit or its supervisor to shut down. The controller cannot extend this deadline. Task records created because of the job timeout are not passed to ``callback()``; ``finalize()`` can return output based on earlier callbacks.
 
 For a ``SubprocessTaskExecutor``, a task timeout starts child shutdown and waits for process exit and reaping before reporting ``UnitFailure``. Finishing during the shutdown grace period does not change the task's failure. Job results can arrive after their configured deadline while subprocess cleanup completes. Tasks executing in the parent process cannot be interrupted by a task or job timeout. Their actors stop after ``execute()`` returns, so their cleanup has no enforced time limit.
 
@@ -350,7 +350,7 @@ Runtime shutdown
 
 At the start of destruction, ``Runtime`` takes all remaining application promises for root jobs and workflows from its pending maps under a shared mutex. It releases the mutex, then settles those promises with ``std::runtime_error("Runtime shutdown")``. This includes submissions still queued before their actors exist. Completion uses the same mutex to take a promise, so completion and shutdown cannot both fulfill it. A late completion finds no pending promise and is ignored. Nested children return outcomes through CAF response promises.
 
-The runtime then requests actor shutdown. The orchestrator sends a shutdown message to each active workflow and job actor, stops subprocess registration, and exits. A workflow actor exits when it handles shutdown. Each job actor sends shutdown to its unit actors and waits for their cleanup before exiting. Actor-system destruction waits for the remaining actors; settling application futures does not require actor cleanup to finish.
+The runtime then requests actor shutdown. The orchestrator sends a shutdown message to each active workflow and job actor, stops subprocess registration, and exits. A workflow actor exits when it handles shutdown. Each job actor requests shutdown of its units and waits for their cleanup, including child reaping, before exiting. Actor-system destruction waits for the remaining actors; settling application futures does not require actor cleanup to finish.
 
 All calls to runtime member functions must finish before destruction begins. The promise mutex does not make concurrent member calls during destruction safe.
 
@@ -415,5 +415,5 @@ Builds without usable Git metadata retain the configured numeric version. Rebuil
 Limitations
 -----------
 
-- Each subprocess runs on the same host as its simulation-unit actor.
+- Each subprocess runs on the same node as the rank that launches it.
 - MIAOW has been tested on Linux and macOS. Microsoft Windows is not currently supported, and there are no immediate plans to support it.

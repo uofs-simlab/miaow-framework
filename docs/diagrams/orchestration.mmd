@@ -28,9 +28,11 @@ flowchart TB
         GC["WorkflowController"]
         C["JobController"]
         E["TaskExecutor"]
-        P["SubprocessState"]
+        subgraph P["subprocess_actor"]
+            PS["Subprocess"]
+        end
         subgraph Reg["subprocess_registration_actor"]
-            RS["SubprocessRegistration"]
+            RS["Look up the supervisor"]
         end
 
         R -->|spawns| O
@@ -45,24 +47,24 @@ flowchart TB
         J -->|owns| C
         J -->|spawns for first task| U
         U -->|owns| E
-        U -->|owns| P
+        J -->|spawns for isolated unit| P
     end
 
     subgraph Child["Persistent subprocess"]
         direction LR
-        subgraph W["subprocess_worker_actor"]
-            WS["SubprocessWorker"]
+        subgraph W["simulation_unit_actor"]
+            WS["SimulationUnit"]
         end
-        H["task_handler_<br/>Task → TaskResult callable"]
+        H["SubprocessTaskExecutor"]
         W -->|owns| H
     end
 
-    P -->|"launches and supervises<br/>only for SubprocessTaskExecutor"| Child
+    P -->|launches and supervises| Child
 
     classDef actor fill:#edf2f6,stroke:#4a657d,stroke-width:2px,rx:12px,ry:12px
     classDef object fill:#ffffff,stroke:#4a657d,stroke-width:1px
-    class O,F,G,J,U,Reg,W actor
-    class R,OS,FS,GS,JS,US,FC,GC,C,E,P,RS,WS,H object
+    class O,F,G,J,U,P,Reg,W actor
+    class R,OS,FS,GS,JS,US,FC,GC,C,E,PS,RS,WS,H object
     style Reg font-size:14px
     style Parent fill:transparent,stroke:#cbd5e1
     style Child fill:transparent,stroke:#cbd5e1
