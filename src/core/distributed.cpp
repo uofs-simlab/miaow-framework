@@ -55,8 +55,8 @@ void DistributedRuntime::connect(caf::actor_system& system) try {
     caf::scoped_actor self{system};
     std::uint16_t port = 0;
     if (session_.rank_ == 0) {
-        const auto published =
-            system.middleman().publish(caf::actor_cast<caf::actor>(self), 0);
+        const auto published = system.middleman().publish(caf::actor_cast<caf::actor>(self),
+                                                          0, session_.listen_address_);
         if (!published) {
             throw std::runtime_error("Failed to publish coordinator: " +
                                      caf::to_string(published.error()));
