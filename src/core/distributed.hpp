@@ -53,6 +53,7 @@ struct DistributedRuntime {
 
     // Rank zero retains every process manager, including its own at index zero
     std::vector<caf::actor> process_manager_actors_;
+    std::vector<std::pair<std::string, std::uint16_t>> endpoints_;
 };
 
 } // namespace miaow::core

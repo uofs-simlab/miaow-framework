@@ -141,9 +141,6 @@ void Runtime::start_actor_system() try {
     if (needs_subprocess_listener || process_count() > 1) {
         actor_system_config_->load<caf::io::middleman>();
     }
-    if (process_count() > 1) {
-        actor_system_config_->set("caf.middleman.enable-automatic-connections", true);
-    }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
 
     // Children connect back to this one Runtime-local actor through the middleman
@@ -178,8 +175,8 @@ void Runtime::start_actor_system() try {
         actor_system_->spawn(caf::actor_from_state<core::Orchestrator>, runtime_options_,
                              run_directory_, task_executor_registry_,
                              subprocess_registration_actor, subprocess_registration_port,
-                             distributed_->process_manager_actors_, &next_job_id_,
-                             &pending_results_mutex_, &pending_jobs_, &pending_workflows_);
+                             distributed_.get(), &next_job_id_, &pending_results_mutex_,
+                             &pending_jobs_, &pending_workflows_);
 } catch (const std::exception& exception) {
     // Peers may be waiting in the PMIx collective even before CAF registration.
     if (process_count() > 1) {

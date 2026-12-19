@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -913,6 +914,7 @@ class Job {
     std::uint16_t subprocess_registration_port_{0};
 
     std::size_t process_count_{1};
+    std::set<std::pair<ProcessRank, ProcessRank>> connected_peers_;
 
     enum class UnitState { accepting_tasks, removal_requested, stopping, failed };
 

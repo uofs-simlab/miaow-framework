@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "distributed.hpp"
 #include "internal.hpp"
 
 namespace miaow {
@@ -489,10 +490,39 @@ void Job::activate_unit(std::size_t task_index, caf::actor simulation_unit_actor
 }
 
 void Job::send_task(std::size_t task_index) {
-    const std::size_t unit_index = tasks_[task_index].unit_id_;
-    // Send producer addresses with the task. The job schedules using completion
-    // records; the consumer obtains each referenced value directly from its owner.
     const Task& task = tasks_[task_index];
+    const std::size_t unit_index = task.unit_id_;
+
+    // Units on the same rank or communicating with rank zero already have a route.
+    if (process_count_ > 1) {
+        const ProcessRank consumer = *units_[unit_index].process_rank_;
+        for (const auto& [argument, producer] : task.output_references_) {
+            const ProcessRank source = *units_[tasks_[producer].unit_id_].process_rank_;
+            const std::pair<ProcessRank, ProcessRank> peers = std::minmax(source, consumer);
+            if (peers.first == 0 || source == consumer ||
+                connected_peers_.contains(peers)) {
+                continue;
+            }
+            // Resume dispatch after both ranks have established the direct route.
+            self_->mail(caf::connect_atom_v, peers.first, peers.second)
+                .request(orchestrator_actor_, caf::infinite)
+                .then(
+                    [this, task_index, peers](caf::pong_atom) {
+                        connected_peers_.insert(peers);
+                        if (!finishing_ && !task_records_[task_index]) {
+                            send_task(task_index);
+                        }
+                    },
+                    [this, unit_index, task_index](const caf::error& error) {
+                        complete_task(unit_index, task_index,
+                                      make_failed_task_result(caf::to_string(error),
+                                                              "Peer connection error"));
+                    });
+            return;
+        }
+    }
+
+    // Send producer addresses so the consumer can fetch each output from its owner.
     Task execution_task{task.unit_id_, task.operation_, task.args_};
     execution_task.task_output_dir_ = task.task_output_dir_;
     std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
@@ -826,7 +856,7 @@ Orchestrator::Orchestrator(
     caf::event_based_actor* self, RuntimeOptions runtime_options, std::string run_directory,
     std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
     caf::actor subprocess_registration_actor, std::uint16_t subprocess_registration_port,
-    std::vector<caf::actor> process_manager_actors, std::atomic<JobId>* next_job_id,
+    const DistributedRuntime* distributed, std::atomic<JobId>* next_job_id,
     std::mutex* pending_results_mutex, PendingJobs* pending_jobs,
     PendingWorkflows* pending_workflows)
     : self_(self), runtime_options_(std::move(runtime_options)),
@@ -834,7 +864,7 @@ Orchestrator::Orchestrator(
       task_executor_registry_(std::move(task_executor_registry)),
       subprocess_registration_actor_(std::move(subprocess_registration_actor)),
       subprocess_registration_port_(subprocess_registration_port),
-      process_manager_actors_(std::move(process_manager_actors)), next_job_id_(next_job_id),
+      distributed_(distributed), next_job_id_(next_job_id),
       pending_results_mutex_(pending_results_mutex), pending_jobs_(pending_jobs),
       pending_workflows_(pending_workflows) {}
 
@@ -872,8 +902,7 @@ void Orchestrator::start_job(JobId job_id, std::shared_ptr<Job> prepared_job,
         self_->spawn(caf::actor_from_state<Job>, run_directory_, job_id,
                      std::move(prepared_job), runtime_options_, task_executor_registry_,
                      orchestrator_actor, subprocess_registration_actor_,
-                     subprocess_registration_port_,
-                     process_manager_actors_.empty() ? 1 : process_manager_actors_.size());
+                     subprocess_registration_port_, distributed_->process_count());
     active_jobs_.emplace(job_id, ActiveJob{job_actor});
 
     // orchestrator_actor -> job_actor: run until the job has drained its units
@@ -1008,10 +1037,18 @@ caf::behavior Orchestrator::make_behavior() {
                    TaskExecutorId executor_id, std::string log_directory) {
                 const ProcessRank rank = requested.value_or(next_process_rank_);
                 if (!requested) {
-                    next_process_rank_ = (rank + 1) % process_manager_actors_.size();
+                    next_process_rank_ = (rank + 1) % distributed_->process_count();
                 }
                 return self_->mail(caf::spawn_atom_v, executor_id, std::move(log_directory))
-                    .delegate(process_manager_actors_[rank]);
+                    .delegate(distributed_->process_manager_actors_[rank]);
+            },
+            // Only the lower rank opens the socket, regardless of transfer direction.
+            [this](caf::connect_atom, ProcessRank lower, ProcessRank higher) {
+                const auto& [host, port] = distributed_->endpoints_[higher];
+                const bool same_host = distributed_->endpoints_[lower].first == host;
+                return self_
+                    ->mail(caf::connect_atom_v, same_host ? "127.0.0.1" : host, port)
+                    .delegate(distributed_->process_manager_actors_[lower]);
             },
             // Queue requests from active jobs.
             [this](request_worker_slot_atom, JobId job_id) {

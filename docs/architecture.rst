@@ -55,7 +55,11 @@ Pass a rank to ``Job::add_unit()`` to select a process. For example, in a two-pr
 
 Omit the rank for automatic placement. The orchestrator assigns these units in round-robin order across all jobs, starting at rank zero, as it receives requests for their first tasks. Explicit assignments leave the next automatic rank unchanged. A rank outside the launch fails the job when the unit first needs an actor.
 
-The selected process manager starts one simulation-unit actor using that process's executor registry. All subsequent tasks for the unit use the same actor. Consumers request outputs from producer actors using CAF handles. CAF attempts to connect the processes directly and can route messages through the coordinator.
+The selected process manager starts one simulation-unit actor using that process's executor registry. All subsequent tasks for the unit use the same actor.
+
+Consumers request outputs directly from producer actors. Units on the same rank communicate locally. Each rank already has a connection to rank zero. For a transfer between two other ranks, the job waits for a direct connection before dispatching the consumer. The lower rank initiates the connection to the higher rank, regardless of which unit produces the output. CAF reuses that connection for subsequent transfers. Two nonzero ranks that never exchange outputs need no direct connection.
+
+Rank zero schedules tasks and receives completion records. If the job calls ``request_output()``, the producer also sends that output to rank zero.
 
 Make model libraries and input paths available on each process that uses them. For file outputs, the target directory must be accessible from the process writing the files. MIAOW does not copy files between nodes.
 

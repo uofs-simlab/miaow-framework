@@ -281,9 +281,9 @@ class Orchestrator {
                  std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
                  caf::actor subprocess_registration_actor,
                  std::uint16_t subprocess_registration_port,
-                 std::vector<caf::actor> process_manager_actors,
-                 std::atomic<JobId>* next_job_id, std::mutex* pending_results_mutex,
-                 PendingJobs* pending_jobs, PendingWorkflows* pending_workflows);
+                 const DistributedRuntime* distributed, std::atomic<JobId>* next_job_id,
+                 std::mutex* pending_results_mutex, PendingJobs* pending_jobs,
+                 PendingWorkflows* pending_workflows);
 
     caf::behavior make_behavior();
 
@@ -305,7 +305,7 @@ class Orchestrator {
     caf::actor subprocess_registration_actor_;
     std::uint16_t subprocess_registration_port_;
 
-    std::vector<caf::actor> process_manager_actors_;
+    const DistributedRuntime* distributed_;
     ProcessRank next_process_rank_{0};
 
     // Runtime-owned job ID counter shared by root jobs and workflow child jobs
