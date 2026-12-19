@@ -12,13 +12,36 @@ Workflows are optional layers of coordination above jobs. A ``Workflow`` can sub
 
 A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, such as a whole model or a spatial subdomain. A ``Task`` requests an operation on a particular unit and supplies its arguments. Each unit owns an executor: a C++ object implementing the ``TaskExecutor`` interface that carries out those operations. The executor can retain state between tasks.
 
-The orchestrator is the root actor of each ``Runtime``. It spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
+The coordinator's orchestrator spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
 
 A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
 
 .. mermaid:: diagrams/orchestration.mmd
    :alt: MIAOW actor hierarchy showing nested workflows, jobs, and simulation units
    :align: center
+
+.. _distributed-runtime:
+
+Distributed runtime
+-------------------
+
+With ``MIAOW_USE_PMIX=ON``, MIAOW detects a PMIx launch through ``PMIX_NAMESPACE``. Each process constructs one ``Runtime`` with its own CAF actor system. Register the same executors in the same order on each process. Only rank zero creates the run directory, submits work, and writes job records.
+
+.. code-block:: cpp
+
+   miaow::Runtime runtime(registry, options);
+   if (!runtime.is_coordinator()) {
+       return runtime.wait_for_shutdown();
+   }
+
+   miaow::JobHandle handle = runtime.submit_job(std::move(job));
+   miaow::JobRecord record = handle.get();
+
+``rank()`` returns the process's PMIx rank. ``process_count()`` includes the coordinator. A direct launch without PMIx runs locally with rank zero and a process count of one.
+
+In a multi-process run, rank zero shares its CAF registration port through PMIx. Each other process connects to the coordinator and supplies its ``process_manager_actor`` handle. The coordinator requests a rank from each handle before printing the rank and hostname table. Registration has a 60-second deadline after endpoint exchange. Use a trusted network that allows TCP connections between the participating processes. CAF messages are unencrypted.
+
+Jobs and simulation units run on the coordinator. Other processes wait until the coordinator destroys its ``Runtime``. The coordinator waits for jobs to stop before closing its process manager. Each process releases its CAF actor system before finalizing PMIx.
 
 Workflow execution
 ------------------

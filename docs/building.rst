@@ -56,6 +56,19 @@ A single test can be selected by name with the following command:
 
    ctest --test-dir build -R <test_name> --no-tests=error --output-on-failure
 
+PMIx and PRRTE
+--------------
+
+To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the two-process startup test when it finds ``prterun``.
+
+.. code-block:: sh
+
+   cmake -S . -B build -DMIAOW_USE_PMIX=ON
+   cmake --build build --target miaow_distributed_runtime
+   ctest --test-dir build -L distributed --no-tests=error --output-on-failure
+
+Launch a distributed application with ``prterun -n 2 ./simulation`` or, on a cluster with the Slurm PMIx plugin, ``srun --mpi=pmix -n 2 ./simulation``. For Slurm, use a compatible site installation of PMIx. PRRTE is only required for launches through ``prterun``.
+
 .. _building-examples:
 
 Building examples
@@ -652,6 +665,9 @@ The following top-level CMake options are available when building MIAOW:
        | ``09_bmi_operations;``
        | ``10_model_coupling``
      - Semicolon-separated list of examples selected by ``BUILD_EXAMPLES``; testing includes its required examples independently
+   * - ``-DMIAOW_USE_PMIX``
+     - ``OFF``
+     - Enable process discovery and CAF registration for jobs launched with PMIx
    * - ``-DMIAOW_BOOST_PROVIDER``
      - ``auto``
      - Boost.Test provider: ``system``, ``fetch``, or ``auto``; used only for the job record checker
