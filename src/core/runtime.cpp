@@ -22,6 +22,7 @@
 #include <caf/io/middleman.hpp>
 #include <caf/type_id.hpp>
 
+#include "distributed.hpp"
 #include "internal.hpp"
 
 namespace miaow {
@@ -98,14 +99,18 @@ static void initialize_caf_once() {
 Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry)
     : Runtime(task_executor_registry, RuntimeOptions{}) {}
 
-// Construct a Runtime with one shared actor system and orchestrator
+// Each process owns a CAF actor system. Only rank zero creates an orchestrator.
 Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOptions options)
     : task_executor_registry_(
           std::make_shared<const TaskExecutorRegistry>(task_executor_registry)),
       runtime_options_(std::move(options)) {
     // initialize CAF global meta objects exactly once in a thread-safe way
     initialize_caf_once();
+    distributed_ = std::make_unique<core::DistributedRuntime>();
+    start_actor_system();
+}
 
+void Runtime::start_actor_system() try {
     // Require registered task executors before starting the runtime
     if (task_executor_registry_->empty()) {
         throw std::invalid_argument("Runtime requires at least one TaskExecutor");
@@ -117,9 +122,11 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
         !core::is_scheduler_policy(*runtime_options_.caf_scheduler_policy_)) {
         throw std::invalid_argument("caf_scheduler_policy must be sharing or stealing");
     }
-    run_directory_ = allocate_run_directory(runtime_options_);
 
-    // Keep one actor system and one shared orchestrator for this Runtime
+    if (is_coordinator()) {
+        run_directory_ = allocate_run_directory(runtime_options_);
+    }
+
     actor_system_config_ = std::make_shared<caf::actor_system_config>();
     if (runtime_options_.caf_scheduler_threads_) {
         actor_system_config_->set("caf.scheduler.max-threads",
@@ -129,16 +136,24 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
         actor_system_config_->set("caf.scheduler.policy",
                                   *runtime_options_.caf_scheduler_policy_);
     }
-    const bool needs_listener = task_executor_registry_->has_subprocess_executor();
-    if (needs_listener) {
+    const bool needs_subprocess_listener =
+        task_executor_registry_->has_subprocess_executor();
+    if (needs_subprocess_listener || process_count() > 1) {
         actor_system_config_->load<caf::io::middleman>();
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
 
+    if (process_count() > 1) {
+        distributed_->connect(*actor_system_);
+        if (!is_coordinator()) {
+            return;
+        }
+    }
+
     // Children connect back to this one Runtime-local actor through the middleman
     caf::actor subprocess_registration_actor;
     std::uint16_t subprocess_registration_port = 0;
-    if (needs_listener) {
+    if (needs_subprocess_listener) {
         subprocess_registration_actor =
             actor_system_->spawn(caf::actor_from_state<core::SubprocessRegistration>);
         const caf::expected<std::uint16_t> port =
@@ -161,6 +176,12 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
                              subprocess_registration_actor, subprocess_registration_port,
                              &next_job_id_, &pending_results_mutex_, &pending_jobs_,
                              &pending_workflows_);
+} catch (const std::exception& exception) {
+    // Peers may be waiting in the PMIx collective even before CAF registration.
+    if (process_count() > 1) {
+        distributed_->abort(exception.what());
+    }
+    throw;
 }
 
 // Request actor shutdown before releasing the shared actor system
@@ -189,12 +210,30 @@ Runtime::~Runtime() {
 
     // Wait for unit cleanup before removing the empty diagnostic root
     orchestrator_actor_ = caf::actor{};
+    if (process_count() > 1) {
+        distributed_->shutdown(*actor_system_);
+    }
     actor_system_.reset();
     if (!run_directory_.empty()) {
         std::error_code ignored_error;
         std::filesystem::remove(std::filesystem::path(run_directory_) / "logs",
                                 ignored_error);
     }
+}
+
+ProcessRank Runtime::rank() const {
+    return distributed_->rank();
+}
+
+std::size_t Runtime::process_count() const {
+    return distributed_->process_count();
+}
+
+int Runtime::wait_for_shutdown() const {
+    if (!is_coordinator()) {
+        return distributed_->wait_for_shutdown(*actor_system_);
+    }
+    throw std::logic_error("only non-coordinator ranks wait for shutdown");
 }
 
 Job::Job() = default;
@@ -388,6 +427,9 @@ void Job::validate_for_submission() const {
 }
 
 JobHandle Runtime::submit_job(Job job) const {
+    if (!is_coordinator()) {
+        throw std::logic_error("only the coordinator can submit jobs");
+    }
     job.validate_for_submission();
     const JobId job_id = next_job_id_.fetch_add(1, std::memory_order_relaxed);
 
@@ -410,6 +452,9 @@ JobHandle Runtime::submit_job(Job job) const {
 
 WorkflowHandle
 Runtime::submit_workflow(std::unique_ptr<WorkflowController> controller) const {
+    if (!is_coordinator()) {
+        throw std::logic_error("only the coordinator can submit workflows");
+    }
     if (!controller) {
         throw std::invalid_argument("Runtime requires a non-null WorkflowController");
     }
