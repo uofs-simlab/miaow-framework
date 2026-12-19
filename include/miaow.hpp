@@ -41,6 +41,7 @@ class Workflow;
 
 namespace core {
 class SubprocessState;
+struct DistributedRuntime;
 
 // Runtime-local lookup key allocated before a root workflow actor exists
 using WorkflowRequestId = std::uint64_t;
@@ -50,6 +51,9 @@ using WorkflowRequestId = std::uint64_t;
  * @brief Monotonic identifier assigned to each registered `TaskExecutor`.
  */
 using TaskExecutorId = std::uint64_t;
+
+/// Zero-based rank assigned to a process by PMIx. Rank zero coordinates the run.
+using ProcessRank = std::uint32_t;
 
 /**
  * @brief Zero-based task index within one job; callers supply the owning job.
