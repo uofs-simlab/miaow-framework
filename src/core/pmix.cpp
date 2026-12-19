@@ -22,6 +22,10 @@ static auto get_value(const pmix_proc_t& process, const char* key) {
 }
 
 PmixSession::PmixSession() {
+    if (!std::getenv("PMIX_NAMESPACE")) {
+        return;
+    }
+
     pmix_proc_t process{};
     check_pmix(PMIx_Init(&process, nullptr, 0), "PMIx_Init");
     try {
@@ -38,7 +42,9 @@ PmixSession::PmixSession() {
 }
 
 PmixSession::~PmixSession() {
-    PMIx_Finalize(nullptr, 0);
+    if (!namespace_.empty()) {
+        PMIx_Finalize(nullptr, 0);
+    }
 }
 
 std::pair<std::string, std::uint16_t>
