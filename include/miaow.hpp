@@ -878,6 +878,8 @@ class Job {
                        TaskResult task_result);
     void return_worker_slot();
     void dispatch_tasks();
+    void activate_unit(std::size_t task_index, caf::actor simulation_unit_actor);
+    void send_task(std::size_t task_index);
     void write_job_record(const JobRecord& record) const;
 
     caf::event_based_actor* self_{nullptr};
