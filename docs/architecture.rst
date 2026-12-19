@@ -14,7 +14,7 @@ A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, suc
 
 The coordinator's orchestrator spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
 
-A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
+A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers in a single-process runtime. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
 
 .. mermaid:: diagrams/orchestration.mmd
    :alt: MIAOW actor hierarchy showing nested workflows, jobs, and simulation units
@@ -107,7 +107,7 @@ Task dispatch and executors
 
 The job scans queued tasks in submission order and selects the first whose prerequisites have succeeded and whose target unit is idle. A ready task can overtake an earlier blocked task, including on the same unit. Submission order gives ready tasks priority. Use task dependencies to require a particular order. ``Job::max_workers()`` limits concurrent tasks in that job, independently of unit count. An idle unit does not reserve a thread.
 
-A job's worker limit is set using ``Job::set_max_workers()``. A job with no explicit limit inherits ``RuntimeOptions::max_workers()`` at submission, which defaults to one. The runtime option ``RuntimeOptions::set_max_total_workers()`` is used to cap occupied task slots across all jobs in a runtime. Each job with a ready task and an idle simulation unit requests one slot at a time. The orchestrator grants slots in request order, so jobs with ready work can use capacity left idle by other jobs, up to their per-job limits. For example, with a shared limit of eight and both job limits set to eight, either job can use all eight slots while the other is idle. If this is not set, there is no global cap, and we instead rely solely on per-job limits. A task occupies a worker slot from dispatch while its unit fetches inputs, executes the task, and returns the result. A consumer waiting for a producer can therefore keep another ready task from dispatching. If the unit fails during the task, the job releases its slot when the unit actor terminates. Idle executors and model instances can remain resident without occupying a slot.
+A job's worker limit is set using ``Job::set_max_workers()``. A job with no explicit limit inherits ``RuntimeOptions::max_workers()`` at submission, which defaults to one. The runtime option ``RuntimeOptions::set_max_total_workers()`` is used to cap occupied task slots across all jobs in a runtime. Each job with a ready task and an idle simulation unit requests one slot at a time. The orchestrator grants slots in request order, so jobs with ready work can use capacity left idle by other jobs, up to their per-job limits. For example, with a shared limit of eight and both job limits set to eight, either job can use all eight slots while the other is idle. If this is not set, there is no global cap, and we instead rely solely on per-job limits. The job reserves a worker slot before requesting a unit actor and records the dispatch offset when it sends the task. The slot remains occupied while the unit fetches inputs, executes the task, and returns the result. A consumer waiting for a producer can therefore keep another ready task from dispatching. If the unit fails during the task, the job releases its slot when the unit actor terminates. Idle executors and model instances can remain resident without occupying a slot.
 
 The parent CAF scheduler defaults to work stealing; see `CAF's configuration documentation <https://actor-framework.readthedocs.io/en/1.1.0/core/ConfiguringActorApplications.html#configuration-files>`_. CAF 1.1.0 selects one scheduler thread per detected logical CPU, with a minimum of four threads. On Linux, an available cgroup CPU quota replaces the detected CPU count and is rounded up, still with a minimum of four threads. Set ``RuntimeOptions::caf_scheduler_policy_`` or ``RuntimeOptions::caf_scheduler_threads_`` to override either choice. These settings govern how parent actors share threads. The worker limits govern how many task requests the job or runtime can have in flight.
 
@@ -178,7 +178,7 @@ Passing another task's output as an argument
 For example, ``job.add_task(unit, "sum", miaow::output_of(producer_id), 3)`` waits for ``producer_id`` to succeed. If the producer returns ``42``, the executor receives ``42`` and the literal ``3`` as the two arguments to ``"sum"``.
 
 #. Before reporting completion, the producing ``SimulationUnit`` stores ``TaskResult::output_`` in ``task_outputs_`` under the producer task ID. Later tasks on that unit store their outputs under their own IDs.
-#. For each entry in ``Task::output_references_``, ``Job::dispatch_tasks()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.
+#. For each entry in ``Task::output_references_``, ``Job::send_task()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.
 #. ``SimulationUnit::fetch_inputs()`` reads from its own ``task_outputs_`` when both tasks belong to the same unit. For another unit's output, it sends ``core::fetch_output_atom_v`` and the producer task ID to that unit, which replies directly with the value.
 #. Once all referenced arguments have been filled, ``fetch_inputs()`` calls ``execute_task()``.
 
@@ -213,7 +213,7 @@ Job lifecycle
 
 After submission, the job actor calls ``initialize()``, prepares accepted tasks, and dispatches ready work. It stores each completion as a ``TaskRecord`` by task ID and delivers completion IDs under the controller's callback policy.
 
-The sequence below shows one job with one unit. Open arrowheads are asynchronous CAF messages; dashed arrows are replies or termination notifications; filled arrowheads are local calls, actor creation, or labelled OS signals:
+The sequence below shows one job with one unit in a single-process runtime. Open arrowheads are asynchronous CAF messages; dashed arrows are replies or termination notifications; filled arrowheads are local calls, actor creation, or labelled OS signals:
 
 .. mermaid:: diagrams/job_execution.mmd
    :alt: Job submission, lazy unit creation, repeated tasks, and completion
@@ -396,7 +396,7 @@ The record contains the job ID, the library version, a summary of task counts an
 
 ``miaow::to_json()`` in ``miaow_io.hpp`` converts a ``caf::config_value`` to ``nlohmann::json``. Lists and dictionaries become JSON arrays and objects. Durations become strings of signed nanoseconds followed by ``ns``; URIs become strings.
 
-``profile.units`` lists each unit's ID, label, and executor ID, including removed units. In multi-process runs, ``process_rank`` identifies the explicitly requested rank or the rank assigned on first dispatch. Units awaiting automatic placement omit this field. For the first task on a unit, the dispatch offset is recorded before actor creation.
+``profile.units`` lists each unit's ID, label, and executor ID, including removed units. In multi-process runs, ``process_rank`` identifies the explicitly requested rank or the rank assigned on first dispatch. Units awaiting automatic placement omit this field.
 
 ``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, and completion offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
 

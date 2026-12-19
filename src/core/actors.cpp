@@ -432,13 +432,6 @@ void Job::dispatch_tasks() {
         ++active_task_count_;
         --idle_unit_count;
 
-        // The job deadline covers input retrieval. The unit starts the task timeout
-        // once the arguments are ready and it can call the executor.
-        task_timings_[task_index].dispatch_offset_ns_ =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - job_start_time_)
-                .count();
-
         if (unit.simulation_unit_actor_) {
             send_task(task_index);
             continue;
@@ -457,9 +450,10 @@ void Job::dispatch_tasks() {
                        log_directory)
                 .request(orchestrator_actor_, caf::infinite)
                 .then(
-                    [this, unit_index, task_index](ProcessRank rank, caf::actor actor) {
+                    [this, unit_index, task_index](ProcessRank rank,
+                                                   caf::actor simulation_unit_actor) {
                         units_[unit_index].process_rank_ = rank;
-                        activate_unit(task_index, std::move(actor));
+                        activate_unit(task_index, std::move(simulation_unit_actor));
                     },
                     [this, unit_index](const caf::error& error) {
                         unit_terminated(unit_index, error);
@@ -511,6 +505,12 @@ void Job::send_task(std::size_t task_index) {
                             owner.simulation_unit_actor_);
     }
 
+    // The job deadline covers input retrieval. The unit starts the task timeout
+    // once the arguments are ready and it can call the executor.
+    task_timings_[task_index].dispatch_offset_ns_ =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - job_start_time_)
+            .count();
     self_
         ->mail(caf::get_atom_v, static_cast<TaskId>(task_index), std::move(execution_task),
                std::move(inputs), task.deliver_output_to_job_)
