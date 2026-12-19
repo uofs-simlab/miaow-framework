@@ -23,7 +23,7 @@ constexpr std::chrono::seconds registration_timeout{60};
 
 struct ProcessManager {
     caf::event_based_actor* self_;
-    ProcessRank rank_;
+    const PmixSession* session_;
     std::shared_ptr<const TaskExecutorRegistry> registry_;
     RuntimeOptions options_;
     caf::actor subprocess_registration_actor_;
@@ -42,7 +42,7 @@ struct ProcessManager {
                                         caf::exit_reason::user_shutdown);
                     self_->quit(reason);
                 });
-                return rank_;
+                return session_->rank_;
             },
             // During orderly shutdown, the coordinator manager always exits first
             [this](caf::monitor_atom, ProcessRank rank, caf::actor manager_actor) {
@@ -54,6 +54,9 @@ struct ProcessManager {
             // CAF shares pending and established connections to a published actor.
             [this](caf::connect_atom, std::string host,
                    std::uint16_t port) -> caf::result<caf::pong_atom> {
+                if (session_->listen_address_) {
+                    host = session_->listen_address_;
+                }
                 auto reply = self_->make_response_promise<caf::pong_atom>();
                 self_->mail(caf::connect_atom_v, std::move(host), port)
                     .request(self_->system().middleman().actor_handle(),
@@ -81,7 +84,7 @@ struct ProcessManager {
                                  options_.task_request_timeout_,
                                  options_.subprocess_shutdown_grace_period_,
                                  std::move(log_directory), std::move(job_actor));
-                return {rank_, std::move(unit_actor)};
+                return {session_->rank_, std::move(unit_actor)};
             },
             [this](caf::close_atom) { self_->quit(); }};
     }
@@ -109,7 +112,7 @@ void DistributedRuntime::connect(
 
     // Managers must outlive the jobs counted by await_all_actors_done()
     process_manager_actor_ =
-        system.spawn<caf::hidden>(caf::actor_from_state<ProcessManager>, session_.rank_,
+        system.spawn<caf::hidden>(caf::actor_from_state<ProcessManager>, &session_,
                                   registry, options, subprocess_registration_actor,
                                   subprocess_registration_port);
     if (session_.rank_ != 0) {
@@ -120,7 +123,8 @@ void DistributedRuntime::connect(
         }
         // Rank zero already has a connection to each peer. Rank one only initiates.
         if (session_.rank_ > 1) {
-            const auto published = system.middleman().publish(process_manager_actor_, 0);
+            const auto published = system.middleman().publish(process_manager_actor_, 0,
+                                                              session_.listen_address_);
             if (!published) {
                 throw std::runtime_error("Failed to publish process manager: " +
                                          caf::to_string(published.error()));

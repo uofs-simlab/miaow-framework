@@ -1045,9 +1045,7 @@ caf::behavior Orchestrator::make_behavior() {
             // Only the lower rank opens the socket, regardless of transfer direction.
             [this](caf::connect_atom, ProcessRank lower, ProcessRank higher) {
                 const auto& [host, port] = distributed_->endpoints_[higher];
-                const bool same_host = distributed_->endpoints_[lower].first == host;
-                return self_
-                    ->mail(caf::connect_atom_v, same_host ? "127.0.0.1" : host, port)
+                return self_->mail(caf::connect_atom_v, host, port)
                     .delegate(distributed_->process_manager_actors_[lower]);
             },
             // Queue requests from active jobs.
