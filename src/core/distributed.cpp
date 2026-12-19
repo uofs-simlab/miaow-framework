@@ -31,8 +31,12 @@ struct ProcessManager {
 
     caf::behavior make_behavior() {
         return {// Install the coordinator monitor before confirming the reverse connection
-                [this](caf::get_atom, caf::actor coordinator) {
-                    self_->monitor(coordinator, [this](const caf::error& reason) {
+                [this](caf::get_atom, caf::actor coordinator_actor) {
+                    self_->monitor(coordinator_actor, [this](const caf::error& reason) {
+                        if (reason) {
+                            PmixSession::abort("Lost connection to rank 0: " +
+                                               caf::to_string(reason));
+                        }
                         caf::anon_send_exit(subprocess_registration_actor_,
                                             caf::exit_reason::user_shutdown);
                         self_->quit(reason);
@@ -40,8 +44,8 @@ struct ProcessManager {
                     return rank_;
                 },
                 // During orderly shutdown, the coordinator manager always exits first
-                [this](caf::monitor_atom, ProcessRank rank, caf::actor worker) {
-                    self_->monitor(worker, [rank](const caf::error& reason) {
+                [this](caf::monitor_atom, ProcessRank rank, caf::actor manager_actor) {
+                    self_->monitor(manager_actor, [rank](const caf::error& reason) {
                         PmixSession::abort("Lost connection to rank " +
                                            std::to_string(rank) + ": " +
                                            caf::to_string(reason));
@@ -113,18 +117,19 @@ void DistributedRuntime::connect(
     const auto deadline = std::chrono::steady_clock::now() + registration_timeout;
     for (std::size_t i = 1; i < session_.process_count_; ++i) {
         self->receive(
-            [&](std::string hostname, caf::actor worker) {
+            [&](std::string hostname, caf::actor manager_actor) {
                 const auto rank =
                     self->mail(caf::get_atom_v, process_manager_actor_)
-                        .request(worker, deadline - std::chrono::steady_clock::now())
+                        .request(manager_actor, deadline - std::chrono::steady_clock::now())
                         .receive<ProcessRank>();
                 if (!rank) {
                     throw std::runtime_error("Process manager did not reply: " +
                                              caf::to_string(rank.error()));
                 }
-                process_manager_actors_.at(*rank) = worker;
+                process_manager_actors_.at(*rank) = manager_actor;
                 hostnames[*rank] = std::move(hostname);
-                self->mail(caf::monitor_atom_v, *rank, worker).send(process_manager_actor_);
+                self->mail(caf::monitor_atom_v, *rank, manager_actor)
+                    .send(process_manager_actor_);
             },
             caf::after(deadline - std::chrono::steady_clock::now()) >>
                 [] {
@@ -145,15 +150,13 @@ void DistributedRuntime::connect(
         output << std::setw(19) << rank << hostnames[rank] << '\n';
     }
     std::cout << output.str() << std::flush;
-} catch (const std::exception& exception) {
+} catch (...) {
     caf::anon_send_exit(subprocess_registration_actor, caf::exit_reason::user_shutdown);
-    // A peer may still be waiting for our endpoint or registration
     if (process_manager_actor_) {
         caf::scoped_actor self{system};
         caf::anon_send_exit(process_manager_actor_, caf::exit_reason::user_shutdown);
         self->wait_for(process_manager_actor_);
     }
-    PmixSession::abort(exception.what());
     throw;
 }
 
