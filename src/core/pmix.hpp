@@ -22,6 +22,7 @@ class PmixSession {
     ProcessRank rank_{0};
     std::size_t process_count_{1};
     std::string hostname_;
+    const char* listen_address_{nullptr};
 
   private:
     std::string namespace_;

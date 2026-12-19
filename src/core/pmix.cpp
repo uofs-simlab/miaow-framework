@@ -34,6 +34,11 @@ PmixSession::PmixSession() {
         hostname_ = get_value(process, PMIX_HOSTNAME)->data.string;
         process.rank = PMIX_RANK_WILDCARD;
         process_count_ = get_value(process, PMIX_JOB_SIZE)->data.uint32;
+        // Bind the address clients use. A wildcard IPv6 port can already be
+        // occupied by a different service on IPv4 loopback.
+        if (get_value(process, PMIX_LOCAL_SIZE)->data.uint32 == process_count_) {
+            listen_address_ = "127.0.0.1";
+        }
     } catch (const std::exception& exception) {
         abort(exception.what());
         PMIx_Finalize(nullptr, 0);
@@ -65,13 +70,14 @@ PmixSession::exchange_endpoint(std::uint16_t port) const {
     check_pmix(PMIx_Info_load(&collect, PMIX_COLLECT_DATA, &enabled, PMIX_BOOL),
                "PMIx_Info_load");
     check_pmix(PMIx_Fence(nullptr, 0, &collect, 1), "PMIx_Fence");
+    if (rank_ == 0) {
+        return {hostname_, port};
+    }
 
     pmix_proc_t coordinator{};
     PMIx_Load_procid(&coordinator, namespace_.c_str(), 0);
-    std::string host = get_value(coordinator, PMIX_HOSTNAME)->data.string;
-    if (host == hostname_) {
-        host = "127.0.0.1";
-    }
+    std::string host = listen_address_ ? listen_address_
+                                       : get_value(coordinator, PMIX_HOSTNAME)->data.string;
     return {host, get_value(coordinator, key)->data.uint16};
 }
 
