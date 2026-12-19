@@ -66,7 +66,7 @@ For example, with an executor registered as ``executor`` that accepts an operati
 Task dispatch and executors
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The job scans queued tasks in submission order and selects the first whose prerequisites have succeeded and whose target unit is idle. A ready task can overtake an earlier blocked task, including on the same unit. Submission order gives ready tasks priority; required ordering must be expressed through explicit dependencies. ``Job::max_workers()`` limits concurrent tasks in that job, independently of unit count. An idle unit does not reserve a thread.
+The job scans queued tasks in submission order and selects the first whose prerequisites have succeeded and whose target unit is idle. A ready task can overtake an earlier blocked task, including on the same unit. Submission order gives ready tasks priority. Use task dependencies to require a particular order. ``Job::max_workers()`` limits concurrent tasks in that job, independently of unit count. An idle unit does not reserve a thread.
 
 A job's worker limit is set using ``Job::set_max_workers()``. A job with no explicit limit inherits ``RuntimeOptions::max_workers()`` at submission, which defaults to one. The runtime option ``RuntimeOptions::set_max_total_workers()`` is used to cap occupied task slots across all jobs in a runtime. Each job with a ready task and an idle simulation unit requests one slot at a time. The orchestrator grants slots in request order, so jobs with ready work can use capacity left idle by other jobs, up to their per-job limits. For example, with a shared limit of eight and both job limits set to eight, either job can use all eight slots while the other is idle. If this is not set, there is no global cap, and we instead rely solely on per-job limits. A task occupies a worker slot from dispatch while its unit fetches inputs, executes the task, and returns the result. A consumer waiting for a producer can therefore keep another ready task from dispatching. If the unit fails during the task, the job releases its slot when the unit actor terminates. Idle executors and model instances can remain resident without occupying a slot.
 
@@ -104,7 +104,7 @@ Declaring prerequisites
 - Add each prerequisite first. ``Job::add_task()`` throws ``std::invalid_argument`` if a prerequisite ID does not name an earlier task. This ordering prevents cycles.
 - Use IDs from the same job. A ``TaskId`` contains no job identity.
 
-The arguments before the operation name specify the prerequisites. Both ``Task`` and ``job.add_task()`` accept any of the three forms shown below.
+For explicit prerequisites, pass a task ID or a vector of task IDs before the operation name. An ``output_of()`` argument also makes its producer a prerequisite.
 
 .. code-block:: cpp
 
@@ -115,9 +115,8 @@ The arguments before the operation name specify the prerequisites. Both ``Task``
    const miaow::TaskId source_get_value =
        job.add_task(source, source_update, "get_value", source_variable);
 
-   // Two dependencies: the preceding receiver task and the source read
-   job.add_task(receiver,
-                std::vector<miaow::TaskId>{previous_receiver_task, source_get_value},
+   // Wait for the preceding receiver task and the producer of the input value
+   job.add_task(receiver, previous_receiver_task,
                 "set_value", receiver_variable, miaow::output_of(source_get_value));
 
 Dispatch and prerequisite failures
@@ -135,9 +134,9 @@ If a prerequisite fails, its dependents fail before dispatch. The failure propag
 Passing another task's output as an argument
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``miaow::output_of(producer_id)`` returns a ``TaskOutputReference`` for the producer's complete ``TaskResult::output_``. The task constructor records the argument position and producer ID in ``Task::output_references_``. The producer must also appear in the dependency list. ``Job::add_task()`` rejects undeclared producers and invalid argument positions.
+``miaow::output_of(producer_id)`` returns a ``TaskOutputReference`` for the producer's complete ``TaskResult::output_``. The task constructor records the argument position and producer ID in ``Task::output_references_``. ``Job::add_task()`` adds the producer to the task's prerequisites and rejects producer IDs that do not name earlier tasks or references with invalid argument positions.
 
-For example, ``job.add_task(unit, producer_id, "sum", miaow::output_of(producer_id), 3)`` declares ``producer_id`` as a prerequisite. If the producer returns ``42``, the executor receives ``42`` and the literal ``3`` as the two arguments to ``"sum"``.
+For example, ``job.add_task(unit, "sum", miaow::output_of(producer_id), 3)`` waits for ``producer_id`` to succeed. If the producer returns ``42``, the executor receives ``42`` and the literal ``3`` as the two arguments to ``"sum"``.
 
 #. Before reporting completion, the producing ``SimulationUnit`` stores ``TaskResult::output_`` in ``task_outputs_`` under the producer task ID. Later tasks on that unit store their outputs under their own IDs.
 #. For each entry in ``Task::output_references_``, ``Job::dispatch_tasks()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.

@@ -67,17 +67,17 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
     // Declare the two model units
     miaow::Job job;
     job.set_controller(std::make_unique<CouplingController>());
-    const std::array units{job.add_unit(unit_labels[0], heat),
-                           job.add_unit(unit_labels[1], heat)};
+    const miaow::SimulationUnitId source = job.add_unit(unit_labels[0], heat);
+    const miaow::SimulationUnitId receiver = job.add_unit(unit_labels[1], heat);
 
     // Initialize both models using the shared heat configuration
     const std::string temperature = "plate_surface__temperature";
     caf::config_value::dictionary model_config;
     model_config.insert("init_config", "data/configs/heat.txt");
-    std::array<miaow::TaskId, 2> initialization{};
-    for (std::size_t index = 0; index < units.size(); ++index) {
-        initialization[index] = job.add_task(units[index], "initialize", model_config);
-    }
+    const miaow::TaskId source_initialized =
+        job.add_task(source, "initialize", model_config);
+    const miaow::TaskId receiver_initialized =
+        job.add_task(receiver, "initialize", model_config);
 
     // Seed the source with a central 1 K pulse on its 5 by 5 grid
     caf::config_value::list initial_field(25, caf::config_value{0.0});
@@ -85,47 +85,46 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
 
     // Set the initial temperature field on the source model and previous task IDs
     miaow::TaskId previous_source_task =
-        job.add_task(units[0], initialization[0], "set_value", temperature,
+        job.add_task(source, source_initialized, "set_value", temperature,
                      std::move(initial_field));
-    miaow::TaskId previous_receiver_task = initialization[1];
+    miaow::TaskId previous_receiver_task = receiver_initialized;
 
     // Build the coupling time steps
     for (std::int64_t step = 0; step < number_of_steps; ++step) {
         // Advance the source and capture its temperature field
         const miaow::TaskId source_update =
-            job.add_task(units[0], previous_source_task, "update");
-        const miaow::TaskId source_get_value =
-            job.add_task(units[0], source_update, "get_value", temperature);
+            job.add_task(source, previous_source_task, "update");
+        const miaow::TaskId source_snapshot =
+            job.add_task(source, source_update, "get_value", temperature);
 
-        job.request_output(source_get_value);
+        job.request_output(source_snapshot);
 
         // Transfer after both the source read and receiver's preceding work finish
         const miaow::TaskId receiver_set_value =
-            job.add_task(units[1],
-                         std::vector<miaow::TaskId>{previous_receiver_task,
-                                                    source_get_value},
-                         "set_value", temperature, miaow::output_of(source_get_value));
+            job.add_task(receiver, previous_receiver_task, "set_value", temperature,
+                         miaow::output_of(source_snapshot));
 
         // Advance the receiver using the transferred field
         const miaow::TaskId receiver_update =
-            job.add_task(units[1], receiver_set_value, "update");
+            job.add_task(receiver, receiver_set_value, "update");
 
         // Capture the receiver field before its next write
         previous_receiver_task =
-            job.add_task(units[1], receiver_update, "get_value", temperature);
+            job.add_task(receiver, receiver_update, "get_value", temperature);
         job.request_output(previous_receiver_task);
 
         // The source can advance again as soon as its snapshot has been captured
-        previous_source_task = source_get_value;
+        previous_source_task = source_snapshot;
     }
 
     // Query final model times before explicitly finalizing each model
-    const std::array previous_tasks{previous_source_task, previous_receiver_task};
-    for (std::size_t index = 0; index < units.size(); ++index) {
+    for (const auto& [unit, previous_task] :
+         {std::pair{source, previous_source_task},
+          std::pair{receiver, previous_receiver_task}}) {
         const miaow::TaskId get_current_time =
-            job.add_task(units[index], previous_tasks[index], "get_current_time");
+            job.add_task(unit, previous_task, "get_current_time");
         job.request_output(get_current_time);
-        job.add_task(units[index], get_current_time, "finalize");
+        job.add_task(unit, get_current_time, "finalize");
     }
 
     return job;

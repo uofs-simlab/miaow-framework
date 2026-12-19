@@ -230,18 +230,28 @@ TaskId Job::add_task(Task task) {
     if (units_[task.unit_id_].state_ != UnitState::accepting_tasks || finishing_) {
         throw std::invalid_argument("task target is no longer accepting work");
     }
+
+    // Include output producers in the prerequisites before validating their task IDs
+    for (const auto& reference : task.output_references_) {
+        const TaskId producer = reference.second;
+        if (std::find(task.dependencies_.begin(), task.dependencies_.end(), producer) ==
+            task.dependencies_.end()) {
+            task.dependencies_.push_back(producer);
+        }
+    }
+    const TaskId task_id = static_cast<TaskId>(tasks_.size());
     for (TaskId dependency : task.dependencies_) {
-        if (dependency >= tasks_.size()) {
-            throw std::invalid_argument(
-                "task dependency must be an earlier task in this job");
+        if (dependency >= task_id) {
+            throw std::invalid_argument("cannot add task " + std::to_string(task_id) +
+                                        " (" + units_[task.unit_id_].feature_id_ + ", " +
+                                        task.operation_ + "): prerequisite " +
+                                        std::to_string(dependency) +
+                                        " must be an earlier task in this job");
         }
     }
     for (const auto& [argument_index, producer] : task.output_references_) {
-        if (argument_index >= task.args_.size() ||
-            std::find(task.dependencies_.begin(), task.dependencies_.end(), producer) ==
-                task.dependencies_.end()) {
-            throw std::invalid_argument(
-                "task output reference must name an explicit dependency and argument");
+        if (argument_index >= task.args_.size()) {
+            throw std::invalid_argument("task output reference must name an argument");
         }
         if (units_[tasks_[producer].unit_id_].state_ != UnitState::accepting_tasks) {
             throw std::invalid_argument(
@@ -251,7 +261,6 @@ TaskId Job::add_task(Task task) {
             throw std::invalid_argument("task output reference names released data");
         }
     }
-    const TaskId task_id = static_cast<TaskId>(tasks_.size());
     tasks_.push_back(std::move(task));
     task_records_.emplace_back();
     task_data_released_.push_back(false);

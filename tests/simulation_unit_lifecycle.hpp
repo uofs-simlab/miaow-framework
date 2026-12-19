@@ -99,28 +99,27 @@ class DependencyController final : public miaow::JobController {
         const miaow::SimulationUnitId independent = job.add_unit("independent", executor_);
         const miaow::TaskId root = job.add_task(first_, "increment");
 
-        // Forward dependencies and undeclared output producers must fail before admission
+        // Forward dependencies and invalid output references fail before admission
         const auto require_rejection = [&job](miaow::Task task) {
             if (!rejects_new_task(job, std::move(task))) {
                 throw std::runtime_error("invalid task dependency was accepted");
             }
         };
         require_rejection(miaow::Task{first_, root + 1, "increment"});
-        require_rejection(miaow::Task{second_, "sum", miaow::output_of(root), 9});
-        miaow::Task invalid_argument{second_, root, "sum", miaow::output_of(root), 9};
+        require_rejection(miaow::Task{second_, "sum", miaow::output_of(root + 1), 9});
+        miaow::Task invalid_argument{second_, "sum", miaow::output_of(root), 9};
         invalid_argument.args_.clear();
         require_rejection(std::move(invalid_argument));
 
         const miaow::TaskId forwarded =
-            job.add_task(second_, root, "sum", miaow::output_of(root), 9);
+            job.add_task(second_, "sum", miaow::output_of(root), 9);
         const miaow::TaskId second_increment = job.add_task(first_, forwarded, "increment");
         third_increment_ = job.add_task(first_, "increment");
-        join_ =
-            job.add_task(second_, std::vector<miaow::TaskId>{forwarded, second_increment},
-                         "sum", miaow::output_of(forwarded),
-                         miaow::output_of(second_increment));
+        join_ = job.add_task(second_, "sum", miaow::output_of(forwarded),
+                             miaow::output_of(second_increment));
         const miaow::TaskId failure = job.add_task(first_, join_, "fail");
-        const miaow::TaskId blocked = job.add_task(second_, failure, "increment");
+        const miaow::TaskId blocked =
+            job.add_task(second_, "sum", miaow::output_of(failure), 0);
         terminal_ = job.add_task(first_, blocked, "increment");
         // Leave capacity for overtaking when the root enables the other unit's work
         const miaow::TaskId independent_increment =
