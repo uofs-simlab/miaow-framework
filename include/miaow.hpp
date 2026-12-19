@@ -1133,6 +1133,9 @@ template <class Inspector> bool inspect(Inspector& inspector, WorkflowRecord& re
  * @brief Actor runtime for orchestrating simulation `Task`s.
  *
  * The runtime is model-agnostic and thread-safe.
+ * In a PMIx launch, each process constructs its own Runtime with the same executor
+ * registrations. Rank zero submits jobs and workflows. Other ranks call
+ * wait_for_shutdown() after construction.
  * Each job manages its simulation units. Each SimulationUnit owns its executor instance
  * and any subprocess resources. The controller handles unavailable units; its default
  * policy fails the job.
@@ -1156,6 +1159,20 @@ class Runtime {
 
     /// Request actor shutdown before releasing the shared CAF actor system
     ~Runtime();
+
+    /// PMIx rank of this process, or zero for local execution.
+    ProcessRank rank() const;
+
+    /// Number of processes in this run, including the coordinator.
+    std::size_t process_count() const;
+
+    /// Rank zero owns the orchestrator and accepts application submissions.
+    bool is_coordinator() const {
+        return rank() == 0;
+    }
+
+    /// Wait for the coordinator on a nonzero rank and return the process exit status.
+    int wait_for_shutdown() const;
 
     /**
      * @brief Submit a configured job for asynchronous unit execution.
@@ -1209,6 +1226,9 @@ class Runtime {
 
     // Pending root workflow promises, including submissions queued before actor creation
     mutable PendingWorkflows pending_workflows_;
+
+    // Finalize PMIx after the CAF actor system has stopped.
+    std::unique_ptr<core::DistributedRuntime> distributed_;
 
     // CAF actor system configuration for this runtime instance
     std::shared_ptr<caf::actor_system_config> actor_system_config_;

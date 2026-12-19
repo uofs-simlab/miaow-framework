@@ -277,7 +277,7 @@ set_property(TARGET miaow PROPERTY INTERFACE_LINK_LIBRARIES
 if(MIAOW_USE_PMIX)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(PMIX REQUIRED IMPORTED_TARGET pmix)
-    target_sources(miaow PRIVATE src/core/pmix.cpp)
+    target_sources(miaow PRIVATE src/core/pmix.cpp src/core/distributed.cpp)
     target_link_libraries(miaow PRIVATE PkgConfig::PMIX)
     target_compile_definitions(miaow PRIVATE MIAOW_USE_PMIX)
 endif()
