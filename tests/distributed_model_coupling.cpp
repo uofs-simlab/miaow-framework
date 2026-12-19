@@ -14,8 +14,7 @@ int main(int, char* argv[]) {
     miaow::TaskExecutorRegistry registry;
     const miaow::TaskExecutorId heat =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
-    miaow::RuntimeOptions options;
-    options.set_max_workers(2);
+    miaow::RuntimeOptions options{2};
     options.output_root_ = argv[1];
     miaow::Runtime runtime(registry, options);
     if (!runtime.is_coordinator()) {
@@ -60,9 +59,8 @@ int main(int, char* argv[]) {
 
     // Transfer between two non-coordinator ranks, then check that explicit placement
     // leaves the round-robin order unchanged and automatic placement spans jobs.
-    return check_job(make_job(heat, config, 1, 2), 1, 2) &&
-                   check_job(make_job(heat, config), 0, 1) &&
-                   check_job(make_job(heat, config), 2, 0)
-               ? 0
-               : 1;
+    const bool passed = check_job(make_job(heat, config, 1, 2), 1, 2) &&
+                        check_job(make_job(heat, config), 0, 1) &&
+                        check_job(make_job(heat, config), 2, 0);
+    return passed ? 0 : 1;
 }
