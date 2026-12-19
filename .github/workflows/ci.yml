@@ -26,14 +26,21 @@ jobs:
           - name: Regression tests
             build_dir: build-regression
             instrumented: false
+            distributed: false
             cxx_flags: ''
           - name: Regression tests with sanitizers and coverage
             build_dir: build-sanitizers
             instrumented: true
+            distributed: false
             cxx_flags: >-
               -O1 -g -DNDEBUG -fsanitize=address,undefined
               -fno-sanitize-recover=undefined -fno-omit-frame-pointer
               --coverage -fprofile-update=atomic
+          - name: Distributed runtime tests
+            build_dir: build-distributed
+            instrumented: false
+            distributed: true
+            cxx_flags: ''
     env:
       MIAOW_BUILD_DIR: ${{ matrix.build_dir }}
 
@@ -67,7 +74,7 @@ jobs:
           python -m pip install "conan>=2,<3"
 
       - name: Install clang-tidy
-        if: ${{ !matrix.instrumented }}
+        if: ${{ !matrix.instrumented && !matrix.distributed }}
         run: python -m pip install "clang-tidy==23.1.4"
 
       - name: Configure Conan Profile
@@ -79,6 +86,14 @@ jobs:
           --output-folder="$MIAOW_BUILD_DIR/conan"
           --build=missing
           -s build_type=Release
+
+      - name: Install PMIx and PRRTE
+        if: matrix.distributed
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew install pmix prrte
+          echo "$(brew --prefix prrte)/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$(brew --prefix pmix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Configure
         shell: bash
@@ -96,6 +111,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON \
             -DBUILD_EXAMPLES=OFF \
+            -DMIAOW_USE_PMIX=${{ matrix.distributed }} \
             -DCMAKE_TOOLCHAIN_FILE="$MIAOW_BUILD_DIR/conan/conan_toolchain.cmake" \
             -DMIAOW_BOOST_PROVIDER=system \
             -DMIAOW_JSON_PROVIDER=system \
@@ -103,7 +119,9 @@ jobs:
             "${configure_flags[@]}"
 
       - name: Build
-        run: cmake --build "$MIAOW_BUILD_DIR" --parallel ${{ matrix.instrumented && '2' || '' }}
+        run: >
+          cmake --build "$MIAOW_BUILD_DIR" --parallel ${{ matrix.instrumented && '2' || '' }}
+          ${{ matrix.distributed && '--target miaow_distributed_runtime' || '' }}
 
       - name: Test
         env:
@@ -114,7 +132,7 @@ jobs:
             export ASAN_OPTIONS="detect_leaks=1:log_path=$RUNNER_TEMP/miaow-sanitizers/asan"
           fi
           ctest --test-dir "$MIAOW_BUILD_DIR" \
-            --label-regex regression \
+            --label-regex ${{ matrix.distributed && 'distributed' || 'regression' }} \
             --no-tests=error \
             --output-on-failure \
             --build-config Release
@@ -136,7 +154,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Check C++ with clang-tidy
-        if: ${{ !matrix.instrumented }}
+        if: ${{ !matrix.instrumented && !matrix.distributed }}
         run: >
           run-clang-tidy.py -p "$MIAOW_BUILD_DIR"
           -header-filter="^${GITHUB_WORKSPACE}/(include/miaow|src/|examples/|tests/)"

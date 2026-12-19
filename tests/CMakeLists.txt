@@ -1,5 +1,17 @@
 # Tests for the MIAOW framework (see documentation for details)
 #
+if(MIAOW_USE_PMIX)
+    find_program(PRTERUN_EXECUTABLE prterun)
+    if(PRTERUN_EXECUTABLE)
+        add_executable(miaow_distributed_runtime distributed_runtime.cpp)
+        target_link_libraries(miaow_distributed_runtime PRIVATE miaow)
+        add_test(NAME miaow_distributed_runtime
+            COMMAND "${PRTERUN_EXECUTABLE}" -n 2 $<TARGET_FILE:miaow_distributed_runtime>)
+        set_tests_properties(miaow_distributed_runtime PROPERTIES
+            LABELS distributed PROCESSORS 2 TIMEOUT 90)
+    endif()
+endif()
+
 # Compile the shared numerical and file-format assertions once
 add_library(miaow_job_record_checks OBJECT job_record_checks.cpp)
 target_compile_features(miaow_job_record_checks PRIVATE cxx_std_20)
