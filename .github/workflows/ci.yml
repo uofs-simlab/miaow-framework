@@ -18,7 +18,7 @@ jobs:
 
   regression-tests:
     name: ${{ matrix.name }}
-    runs-on: ubuntu-22.04
+    runs-on: ${{ matrix.distributed && 'ubuntu-24.04' || 'ubuntu-22.04' }}
     strategy:
       fail-fast: false
       matrix:
