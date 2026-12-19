@@ -43,7 +43,7 @@ sequenceDiagram
     end
 
     J-)U: shutdown_atom
-    U->>U: Release executor<br/>For SubprocessTaskExecutor:<br/>terminate child and wait for exit
+    U->>U: Release executor
     destroy U
     U-->>J: CAF termination<br/>notification
     J->>J: JobController::finalize()
