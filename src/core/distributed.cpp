@@ -1,4 +1,5 @@
 #include "distributed.hpp"
+#include "internal.hpp"
 
 #include <chrono>
 #include <exception>
@@ -23,11 +24,17 @@ constexpr std::chrono::seconds registration_timeout{60};
 struct ProcessManager {
     caf::event_based_actor* self_;
     ProcessRank rank_;
+    std::shared_ptr<const TaskExecutorRegistry> registry_;
+    RuntimeOptions options_;
+    caf::actor subprocess_registration_actor_;
+    std::uint16_t subprocess_registration_port_;
 
     caf::behavior make_behavior() {
         return {// Install the coordinator monitor before confirming the reverse connection
                 [this](caf::get_atom, caf::actor coordinator) {
                     self_->monitor(coordinator, [this](const caf::error& reason) {
+                        caf::anon_send_exit(subprocess_registration_actor_,
+                                            caf::exit_reason::user_shutdown);
                         self_->quit(reason);
                     });
                     return rank_;
@@ -40,13 +47,30 @@ struct ProcessManager {
                                            caf::to_string(reason));
                     });
                 },
+                // Each rank constructs the executor from its own registry.
+                [this](caf::spawn_atom, TaskExecutorId executor_id,
+                       std::string log_directory) -> caf::result<ProcessRank, caf::actor> {
+                    caf::actor job_actor =
+                        caf::actor_cast<caf::actor>(self_->current_sender());
+                    caf::actor unit_actor =
+                        self_->spawn(caf::actor_from_state<SimulationUnit>, executor_id,
+                                     registry_, subprocess_registration_actor_,
+                                     subprocess_registration_port_,
+                                     options_.task_request_timeout_,
+                                     options_.subprocess_shutdown_grace_period_,
+                                     std::move(log_directory), std::move(job_actor));
+                    return {rank_, std::move(unit_actor)};
+                },
                 [this](caf::close_atom) { self_->quit(); }};
     }
 };
 
 } // namespace
 
-void DistributedRuntime::connect(caf::actor_system& system) try {
+void DistributedRuntime::connect(
+    caf::actor_system& system, const std::shared_ptr<const TaskExecutorRegistry>& registry,
+    const RuntimeOptions& options, const caf::actor& subprocess_registration_actor,
+    std::uint16_t subprocess_registration_port) try {
     // Only registration needs a listener. All other messages use the exchanged handles.
     caf::scoped_actor self{system};
     std::uint16_t port = 0;
@@ -63,7 +87,9 @@ void DistributedRuntime::connect(caf::actor_system& system) try {
 
     // Managers must outlive the jobs counted by await_all_actors_done()
     process_manager_actor_ =
-        system.spawn<caf::hidden>(caf::actor_from_state<ProcessManager>, session_.rank_);
+        system.spawn<caf::hidden>(caf::actor_from_state<ProcessManager>, session_.rank_,
+                                  registry, options, subprocess_registration_actor,
+                                  subprocess_registration_port);
     if (session_.rank_ != 0) {
         const auto registration = system.middleman().remote_actor(host, coordinator_port);
         if (!registration) {
@@ -120,6 +146,7 @@ void DistributedRuntime::connect(caf::actor_system& system) try {
     }
     std::cout << output.str() << std::flush;
 } catch (const std::exception& exception) {
+    caf::anon_send_exit(subprocess_registration_actor, caf::exit_reason::user_shutdown);
     // A peer may still be waiting for our endpoint or registration
     if (process_manager_actor_) {
         caf::scoped_actor self{system};

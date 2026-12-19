@@ -41,6 +41,7 @@ CAF_ALLOW_UNSAFE_MESSAGE_TYPE(std::shared_ptr<miaow::core::WorkflowSubmission>)
 // Register the internal types and atoms carried by MIAOW actor messages
 CAF_BEGIN_TYPE_ID_BLOCK(miaow_internal_module, caf::id_block::miaow_module::end)
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::Job>))
+CAF_ADD_TYPE_ID(miaow_internal_module, (std::optional<miaow::ProcessRank>))
 // Job deadline for the receiving job actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, job_timeout_atom, "jobtout")
 // Shutdown request for an orchestrator, job, or simulation unit actor
@@ -280,6 +281,7 @@ class Orchestrator {
                  std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
                  caf::actor subprocess_registration_actor,
                  std::uint16_t subprocess_registration_port,
+                 std::vector<caf::actor> process_manager_actors,
                  std::atomic<JobId>* next_job_id, std::mutex* pending_results_mutex,
                  PendingJobs* pending_jobs, PendingWorkflows* pending_workflows);
 
@@ -302,6 +304,9 @@ class Orchestrator {
     std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
     caf::actor subprocess_registration_actor_;
     std::uint16_t subprocess_registration_port_;
+
+    std::vector<caf::actor> process_manager_actors_;
+    ProcessRank next_process_rank_{0};
 
     // Runtime-owned job ID counter shared by root jobs and workflow child jobs
     std::atomic<JobId>* next_job_id_;

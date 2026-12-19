@@ -726,7 +726,7 @@ class SimulationUnit {
                    std::uint16_t subprocess_registration_port,
                    std::chrono::milliseconds task_request_timeout,
                    std::chrono::milliseconds subprocess_shutdown_grace_period,
-                   std::string log_directory);
+                   std::string log_directory, caf::actor job_actor = {});
     caf::behavior make_behavior();
     /// @endcond
 
@@ -782,10 +782,12 @@ class Job {
         max_workers_ = workers;
     }
 
-    /// Prepare a unit under a feature label unique among units accepting new work
+    /// Prepare a unit under a feature label unique among units accepting new work.
+    /// Supply a PMIx rank to pin the unit or omit it for round-robin placement.
     /// @throws std::invalid_argument if the label is empty, contains path separators,
     /// or duplicates a label of a unit accepting work.
-    SimulationUnitId add_unit(std::string feature_id, TaskExecutorId executor_id);
+    SimulationUnitId add_unit(std::string feature_id, TaskExecutorId executor_id,
+                              std::optional<ProcessRank> rank = std::nullopt);
 
     /// Call from JobController::initialize() or JobController::callback() to close the
     /// unit to new tasks and new references to its outputs. Destroy it after its
@@ -855,7 +857,7 @@ class Job {
         std::shared_ptr<Job> job, RuntimeOptions runtime_options,
         std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
         caf::actor orchestrator_actor, caf::actor subprocess_registration_actor,
-        std::uint16_t subprocess_registration_port);
+        std::uint16_t subprocess_registration_port, std::size_t process_count);
     caf::behavior make_behavior();
     /// @endcond
 
@@ -910,11 +912,14 @@ class Job {
     // Loopback port used by child actor systems to reach the registration actor
     std::uint16_t subprocess_registration_port_{0};
 
+    std::size_t process_count_{1};
+
     enum class UnitState { accepting_tasks, removal_requested, stopping, failed };
 
     struct UnitBinding {
         std::string feature_id_;
         TaskExecutorId task_executor_id_;
+        std::optional<ProcessRank> process_rank_;
         caf::actor simulation_unit_actor_;
         std::optional<std::size_t> active_task_index_;
         UnitState state_{UnitState::accepting_tasks};
