@@ -461,10 +461,12 @@ void Job::dispatch_tasks() {
                     });
             continue;
         }
-        activate_unit(task_index, SimulationUnit::spawn(self_, unit.task_executor_id_,
-                                                        task_executor_registry_,
-                                                        subprocess_registration_port_,
-                                                        runtime_options_, log_directory));
+        activate_unit(task_index,
+                      SimulationUnit::spawn(self_, unit.task_executor_id_,
+                                            task_executor_registry_,
+                                            subprocess_registration_port_, runtime_options_,
+                                            log_directory,
+                                            caf::actor_cast<caf::actor>(self_)));
     }
 
     // After dispatch, no active tasks implies no queued work remains
@@ -606,11 +608,9 @@ SimulationUnit::SimulationUnit(
     std::optional<std::chrono::milliseconds> task_request_timeout, caf::actor parent_actor)
     : factory_(std::move(factory)), self_(self),
       task_request_timeout_(task_request_timeout) {
-    if (parent_actor) {
-        self_->monitor(parent_actor, [self](const caf::error&) {
-            self->mail(core::shutdown_atom_v).urgent().send(self);
-        });
-    }
+    self_->monitor(parent_actor, [self](const caf::error&) {
+        self->mail(core::shutdown_atom_v).urgent().send(self);
+    });
 }
 
 void SimulationUnit::fetch_inputs(
@@ -675,12 +675,11 @@ void SimulationUnit::execute_task(TaskId task_id, Task task, bool deliver_output
             },
             [this, reply](const caf::error& error) mutable {
                 task_timeout_.dispose();
-                // An executor can forward request_receiver_down if an actor it asked
-                // for data stops before replying. Dropping a pending response promise
-                // produces broken_promise. While the unit has its executor, either
-                // error fails only this task. Shutdown clears the executor, and the
-                // job's monitor then handles the unit's termination.
-                if (task_executor_ && is_receiver_down_or_broken_promise(error)) {
+                // A dropped promise fails the operation. A subprocess handler's
+                // request_receiver_down also tells its supervisor to reap the child.
+                if (task_executor_ &&
+                    (error == caf::sec::broken_promise ||
+                     (task_request_timeout_ && error == caf::sec::request_receiver_down))) {
                     reply.deliver(
                         make_failed_task_result(caf::to_string(error), "CAF error"));
                 } else {

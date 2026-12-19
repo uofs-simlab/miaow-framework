@@ -103,9 +103,6 @@ struct SubprocessPaths {
     bool temporary_control_dir_{false};
 };
 
-// Runtime-local identifier allocated before a child can register its simulation-unit actor
-using SubprocessLaunchId = std::uint64_t;
-
 // One actor on the launching rank owns the child PID until waitpid reaps it.
 class Subprocess {
   public:
@@ -119,6 +116,7 @@ class Subprocess {
 
   private:
     void start(SimulationUnitId unit_id);
+    void start_task_timer(TaskId id);
     void dispatch_task(TaskId id, Task task,
                        std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
                        bool collect, caf::typed_response_promise<TaskResult> reply);

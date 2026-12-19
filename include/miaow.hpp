@@ -553,7 +553,6 @@ class TaskExecutorRegistry {
     std::unordered_map<TaskExecutorId, Registration> registrations_;
     TaskExecutorId next_task_executor_id_{1};
 
-    friend class Job;
     friend class SimulationUnit;
     friend class core::Subprocess;
 };
@@ -717,7 +716,7 @@ class SimulationUnit {
                             const std::shared_ptr<const TaskExecutorRegistry>& registry,
                             std::uint16_t subprocess_registration_port,
                             const RuntimeOptions& options, std::string log_directory,
-                            caf::actor job_actor = {});
+                            caf::actor job_actor);
     SimulationUnit(caf::event_based_actor* self,
                    TaskExecutorRegistry::TaskExecutorFactory factory,
                    std::optional<std::chrono::milliseconds> task_request_timeout,
