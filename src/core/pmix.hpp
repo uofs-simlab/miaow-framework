@@ -19,8 +19,8 @@ class PmixSession {
     std::pair<std::string, std::uint16_t> exchange_endpoint(std::uint16_t port) const;
     static void abort(const std::string& reason);
 
-    ProcessRank rank_;
-    std::size_t process_count_;
+    ProcessRank rank_{0};
+    std::size_t process_count_{1};
     std::string hostname_;
 
   private:

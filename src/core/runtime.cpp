@@ -2,7 +2,6 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <future>
 #include <mutex>
@@ -119,11 +118,7 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
         !core::is_scheduler_policy(*runtime_options_.caf_scheduler_policy_)) {
         throw std::invalid_argument("caf_scheduler_policy must be sharing or stealing");
     }
-#ifdef MIAOW_USE_PMIX
-    if (std::getenv("PMIX_NAMESPACE")) {
-        distributed_ = std::make_unique<core::DistributedRuntime>();
-    }
-#endif
+    distributed_ = std::make_unique<core::DistributedRuntime>();
     start_actor_system();
 }
 
@@ -170,32 +165,26 @@ void Runtime::start_actor_system() try {
         subprocess_registration_port = *port;
     }
 
-    std::vector<caf::actor> process_manager_actors;
-#ifdef MIAOW_USE_PMIX
     if (process_count() > 1) {
         distributed_->connect(*actor_system_, task_executor_registry_, runtime_options_,
                               subprocess_registration_actor, subprocess_registration_port);
         if (!is_coordinator()) {
             return;
         }
-        process_manager_actors = distributed_->process_manager_actors_;
     }
-#endif
 
     // Spawn the shared orchestrator for job and workflow submission and completion
     orchestrator_actor_ =
         actor_system_->spawn(caf::actor_from_state<core::Orchestrator>, runtime_options_,
                              run_directory_, task_executor_registry_,
                              subprocess_registration_actor, subprocess_registration_port,
-                             std::move(process_manager_actors), &next_job_id_,
+                             distributed_->process_manager_actors_, &next_job_id_,
                              &pending_results_mutex_, &pending_jobs_, &pending_workflows_);
 } catch (const std::exception& exception) {
-#ifdef MIAOW_USE_PMIX
     // Peers may be waiting in the PMIx collective even before CAF registration.
     if (process_count() > 1) {
-        core::PmixSession::abort(exception.what());
+        distributed_->abort(exception.what());
     }
-#endif
     throw;
 }
 
@@ -225,11 +214,9 @@ Runtime::~Runtime() {
 
     // Wait for unit cleanup before removing the empty diagnostic root
     orchestrator_actor_ = caf::actor{};
-#ifdef MIAOW_USE_PMIX
     if (process_count() > 1) {
         distributed_->shutdown(*actor_system_);
     }
-#endif
     actor_system_.reset();
     if (!run_directory_.empty()) {
         std::error_code ignored_error;
@@ -239,29 +226,17 @@ Runtime::~Runtime() {
 }
 
 ProcessRank Runtime::rank() const {
-#ifdef MIAOW_USE_PMIX
-    if (distributed_) {
-        return distributed_->session_.rank_;
-    }
-#endif
-    return 0;
+    return distributed_->rank();
 }
 
 std::size_t Runtime::process_count() const {
-#ifdef MIAOW_USE_PMIX
-    if (distributed_) {
-        return distributed_->session_.process_count_;
-    }
-#endif
-    return 1;
+    return distributed_->process_count();
 }
 
 int Runtime::wait_for_shutdown() const {
-#ifdef MIAOW_USE_PMIX
     if (!is_coordinator()) {
         return distributed_->wait_for_shutdown(*actor_system_);
     }
-#endif
     throw std::logic_error("only non-coordinator ranks wait for shutdown");
 }
 
