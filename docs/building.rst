@@ -473,6 +473,16 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cas
 
        Submits a task to a missing worker executable, followed by work on an independent unit, with one worker slot.
      - The first task records a launch failure. The independent task gets the worker slot and succeeds.
+   * - `miaow_subprocess_launcher`_
+     - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
+
+       Starts a foreground shell that records its process ID and replaces itself with the worker. The parent uses ``localhost`` for registration.
+     - The worker registers and returns the same process ID the launcher recorded.
+   * - `miaow_subprocess_startup_timeout`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Starts a launcher that waits instead of running the worker. The registration deadline is one second.
+     - The task reports a registration timeout and the reaped launcher's exit status identifies ``SIGTERM``.
    * - `miaow_subprocess_shutdown_within_grace`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
@@ -544,6 +554,8 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cas
 .. _miaow_simulation_unit_release_after_first_consumer: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_release_after_first_consumer.json
 .. _miaow_simulation_unit_executor_reports_receiver_down: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_executor_reports_receiver_down.json
 .. _miaow_subprocess_launch_failure: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_launch_failure.json
+.. _miaow_subprocess_launcher: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_launcher.json
+.. _miaow_subprocess_startup_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_startup_timeout.json
 .. _subprocess_shutdown_worker.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/subprocess_shutdown_worker.cpp
 .. _miaow_subprocess_shutdown_within_grace: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_within_grace.json
 .. _miaow_subprocess_shutdown_grace_expired: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_grace_expired.json

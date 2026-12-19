@@ -20,6 +20,7 @@
 #include <caf/ipv6_endpoint.hpp>
 #include <caf/ipv6_subnet.hpp>
 #include <caf/io/middleman.hpp>
+#include <caf/io/network/interfaces.hpp>
 #include <caf/type_id.hpp>
 
 #include "internal.hpp"
@@ -131,6 +132,15 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
     }
     const bool needs_listener = task_executor_registry_->has_subprocess_executor();
     if (needs_listener) {
+        // Bind and advertise the same address even when a name resolves to both
+        // IPv4 and IPv6, or resolves differently on the compute nodes.
+        const auto address = caf::io::network::interfaces::native_address(
+            runtime_options_.subprocess_registration_host_);
+        if (!address || address->first == "0.0.0.0" || address->first == "::") {
+            throw std::invalid_argument(
+                "subprocess_registration_host must identify the parent host");
+        }
+        runtime_options_.subprocess_registration_host_ = address->first;
         actor_system_config_->load<caf::io::middleman>();
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
@@ -141,9 +151,9 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
     if (needs_listener) {
         subprocess_registration_actor =
             actor_system_->spawn(caf::actor_from_state<core::SubprocessRegistration>);
-        const caf::expected<std::uint16_t> port =
-            actor_system_->middleman().publish(subprocess_registration_actor, 0,
-                                               core::subprocess_registration_host);
+        const caf::expected<std::uint16_t> port = actor_system_->middleman().publish(
+            subprocess_registration_actor, 0,
+            runtime_options_.subprocess_registration_host_.c_str());
         if (!port) {
             // Stop the registration actor before actor-system destruction
             caf::anon_send_exit(subprocess_registration_actor,

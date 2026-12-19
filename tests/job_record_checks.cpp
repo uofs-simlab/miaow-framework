@@ -56,6 +56,15 @@ struct JobRecordChecker {
                 test_case.value("job_request_timeout", nlohmann::json(20)).dump(),
                 "--output_root",
                 output_root.string()};
+            if (test_case.contains("subprocess_registration_host")) {
+                runtime_options.emplace_back("--subprocess_registration_host");
+                runtime_options.push_back(test_case.at("subprocess_registration_host"));
+            }
+            if (test_case.contains("subprocess_startup_timeout")) {
+                runtime_options.emplace_back("--subprocess_startup_timeout");
+                runtime_options.push_back(
+                    test_case.at("subprocess_startup_timeout").dump());
+            }
             std::vector<char*> runtime_arguments{arguments.argv[0]};
             for (std::string& option : runtime_options) {
                 runtime_arguments.push_back(option.data());
@@ -539,6 +548,24 @@ BOOST_FIXTURE_TEST_CASE(subprocess_launch_failure, JobRecordChecker) {
     BOOST_TEST(result(0).message_.find("failed to launch subprocess") != std::string::npos);
     BOOST_TEST((result(1).status_ == miaow::TaskStatus::succeeded));
     BOOST_TEST(caf::get<std::int64_t>(outputs.at(1)) == 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(subprocess_launcher, JobRecordChecker) {
+    check_successful_tasks();
+    std::ifstream launcher{record_path.parent_path().parent_path() / "launcher pid"};
+    std::int64_t pid = 0;
+    launcher >> pid;
+    BOOST_TEST(caf::get<std::int64_t>(outputs.at(0)) == pid);
+}
+
+BOOST_FIXTURE_TEST_CASE(subprocess_startup_timeout, JobRecordChecker) {
+    BOOST_TEST((result(0).status_ == miaow::TaskStatus::failed));
+    const std::string& message = result(0).message_;
+    BOOST_TEST(message.find("did not register before its startup deadline") !=
+               std::string::npos);
+    // The exit status is available only after the parent has reaped the launcher.
+    BOOST_TEST(message.find("subprocess was terminated by signal " +
+                            std::to_string(SIGTERM)) != std::string::npos);
 }
 
 BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {

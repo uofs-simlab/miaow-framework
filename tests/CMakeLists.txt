@@ -50,12 +50,14 @@ miaow_add_example_test(
     REGRESSION simulation_unit_executor_reports_receiver_down
     CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/unit_executor_reports_receiver_down.json"
 )
-miaow_add_example_test(
-    TEST_NAME miaow_subprocess_launch_failure
-    EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
-    REGRESSION subprocess_launch_failure
-    CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/subprocess_launch_failure.json"
-)
+foreach(scenario launch_failure launcher startup_timeout)
+    miaow_add_example_test(
+        TEST_NAME miaow_subprocess_${scenario}
+        EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
+        REGRESSION subprocess_${scenario}
+        CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/subprocess_${scenario}.json"
+    )
+endforeach()
 
 foreach(scenario within_grace grace_expired)
     miaow_add_example_test(

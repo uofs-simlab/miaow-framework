@@ -1,0 +1,4 @@
+{
+  "subprocess_registration_host": "localhost",
+  "input": {"scenario": "subprocess_launcher"}
+}
