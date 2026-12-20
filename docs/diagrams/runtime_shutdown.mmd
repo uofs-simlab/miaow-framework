@@ -23,10 +23,10 @@ sequenceDiagram
     participant R as Runtime
     participant S as CAF actor system
     participant O as orchestrator_actor
-    participant Reg as subprocess_registration_actor
+    participant P as process_manager_actor
     participant F as workflow_actor
     participant J as job_actor
-    participant U as simulation_unit_actor or subprocess_actor
+    participant U as simulation_unit_actor
 
     R->>R: Take pending root promises<br/>under mutex, then unlock
     R->>R: Set Runtime shutdown exceptions<br/>including queued submissions
@@ -35,22 +35,27 @@ sequenceDiagram
     O-)F: shutdown_atom<br/>for each active workflow
     O-)J: shutdown_atom<br/>for each active job
     par Orchestrator shutdown
-        O-)Reg: CAF exit<br/>(user_shutdown)
         destroy O
         O-->>S: Actor terminates<br/>after quit()
-        destroy Reg
-        Reg-->>S: Actor terminates
     and Workflow shutdown
         destroy F
         F-->>S: Actor terminates<br/>after quit()
     and Job and unit cleanup
-        J-)U: shutdown_atom<br/>for each live unit
-        U->>U: Release executor or reap child
-        destroy U
-        U-->>J: CAF termination<br/>notification
+        alt In-process unit
+            J-)U: shutdown_atom
+            U->>U: Release executor
+            U-->>P: CAF termination notification
+        else Isolated unit
+            J-)P: Stop child
+            P->>P: Reap child
+        end
+        P-)J: Unit exited
         Note over J: Wait for all unit actors to terminate
         J->>J: Return Runtime shutdown error
         destroy J
         J-->>S: Actor terminates<br/>after quit()
     end
-    S-->>R: All actors terminated
+    S-->>R: Jobs, workflows, and units stopped
+    R-)P: close_atom
+    destroy P
+    P-->>R: Manager terminated

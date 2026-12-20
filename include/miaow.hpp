@@ -41,7 +41,7 @@ class SimulationUnit;
 class Workflow;
 
 namespace core {
-class Subprocess;
+class ProcessManager;
 struct DistributedRuntime;
 
 // Runtime-local lookup key allocated before a root workflow actor exists
@@ -233,24 +233,6 @@ struct TaskResult {
         : record_{status, std::move(message), std::move(artifact_paths)},
           output_(std::move(output)) {}
 };
-
-/**
- * @brief Run a subprocess worker that handles serialized tasks from its parent.
- *
- * Every executable registered with `TaskExecutorRegistry::add_subprocess()` must call
- * this function once from its `main()` and pass the supplied `argc` and `argv` unchanged.
- * The handler runs serially for each received `Task`, and a persistent subprocess may
- * invoke the same handler more than once. An exception from the handler produces a failed
- * `TaskResult`.
- *
- * @param argc Command-line argument count supplied to the subprocess executable.
- * @param argv Command-line arguments supplied to the subprocess executable.
- * @param task_handler Callable that executes one received `Task` and returns a
- * `TaskResult` or `caf::result<TaskResult>`.
- * @return Zero after orderly worker shutdown or one after setup failure.
- */
-int run_subprocess_worker(int argc, char* argv[],
-                          std::function<caf::result<TaskResult>(const Task&)> task_handler);
 
 /**
  * @brief Monotonic event offsets from job start, in nanoseconds.
@@ -554,8 +536,15 @@ class TaskExecutorRegistry {
     TaskExecutorId next_task_executor_id_{1};
 
     friend class SimulationUnit;
-    friend class core::Subprocess;
+    friend class core::ProcessManager;
 };
+
+/// Run one simulation unit using an in-process executor from the child's registry.
+/// Pass the arguments supplied by the launching process manager unchanged.
+/// The unit retains its executor across tasks. Return zero after orderly shutdown
+/// or one if the worker cannot start.
+int run_subprocess_worker(int argc, char* argv[], const TaskExecutorRegistry& registry,
+                          TaskExecutorId executor);
 
 /**
  * @brief Runtime options for model-independent orchestration behaviour.
@@ -704,23 +693,16 @@ class WorkflowController {
  */
 class SimulationUnit {
   public:
-    ~SimulationUnit();
+    ~SimulationUnit() = default;
     SimulationUnit(SimulationUnit&&) noexcept;
     SimulationUnit& operator=(SimulationUnit&&) noexcept;
     SimulationUnit(const SimulationUnit&) = delete;
     SimulationUnit& operator=(const SimulationUnit&) = delete;
 
     /// @cond
-    // Start a unit or supervise its child process on the selected rank.
-    static caf::actor spawn(caf::event_based_actor* self, TaskExecutorId executor_id,
-                            const std::shared_ptr<const TaskExecutorRegistry>& registry,
-                            std::uint16_t subprocess_registration_port,
-                            const RuntimeOptions& options, std::string log_directory,
-                            caf::actor job_actor);
     SimulationUnit(caf::event_based_actor* self,
                    TaskExecutorRegistry::TaskExecutorFactory factory,
-                   std::optional<std::chrono::milliseconds> task_request_timeout,
-                   caf::actor parent_actor);
+                   caf::actor parent_actor, std::uint64_t launch_id);
     caf::behavior make_behavior();
     /// @endcond
 
@@ -728,19 +710,26 @@ class SimulationUnit {
     TaskExecutorRegistry::TaskExecutorFactory factory_;
     std::unique_ptr<TaskExecutor> task_executor_;
     caf::event_based_actor* self_;
-    std::optional<std::chrono::milliseconds> task_request_timeout_;
-    caf::disposable task_timeout_;
+    caf::actor parent_actor_;
+    std::uint64_t launch_id_;
+
     // Store an owned snapshot for each completed task. A later call on the same
     // model may overwrite model memory while consumers still need the earlier value.
     std::unordered_map<TaskId, caf::config_value> task_outputs_;
 
-    // Resolve each referenced argument before asking the retained executor to run.
-    void fetch_inputs(TaskId task_id, Task task,
-                      std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
-                      bool deliver_output_to_job,
-                      caf::typed_response_promise<TaskResult> reply);
-    void execute_task(TaskId task_id, Task task, bool deliver_output_to_job,
-                      caf::typed_response_promise<TaskResult> reply);
+    // The job dispatches at most one task at a time to each unit.
+    struct PendingTask {
+        TaskId id_;
+        Task task_;
+        std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs_;
+        bool collect_;
+        caf::typed_response_promise<TaskResult> reply_;
+    };
+    std::optional<PendingTask> pending_task_;
+
+    void deliver_result(caf::typed_response_promise<TaskResult> reply, TaskResult result);
+    void fetch_inputs();
+    void missing_output(TaskId producer);
 };
 
 /**
@@ -847,16 +836,14 @@ class Job {
     // CAF supplies actor context while adopting the prepared job state
     Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
         std::shared_ptr<Job> job, RuntimeOptions runtime_options,
-        std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-        caf::actor orchestrator_actor, std::uint16_t subprocess_registration_port,
-        std::size_t process_count);
+        caf::actor orchestrator_actor, const core::DistributedRuntime* distributed);
     caf::behavior make_behavior();
     /// @endcond
 
   private:
     void validate_for_submission() const;
     void shutdown_units();
-    void shutdown_unit(std::size_t unit_index);
+    void shutdown_unit(std::size_t unit_index, std::string failure = {});
     void prepare_tasks(std::size_t first_task_index);
     void complete_job();
     void finish_job();
@@ -872,7 +859,6 @@ class Job {
                        TaskResult task_result);
     void return_worker_slot();
     void dispatch_tasks();
-    void activate_unit(std::size_t task_index, caf::actor simulation_unit_actor);
     void send_task(std::size_t task_index);
     void write_job_record(const JobRecord& record) const;
 
@@ -895,16 +881,12 @@ class Job {
     // The controller appends tasks through this job and stays in the parent process
     std::unique_ptr<JobController> job_controller_{std::make_unique<JobController>()};
 
-    // Registry used to activate units on first task demand
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
+    const core::DistributedRuntime* distributed_{nullptr};
+    // A launch ID of zero identifies the rank process itself.
+    std::set<std::tuple<ProcessRank, ProcessRank, std::uint64_t, std::uint64_t>>
+        connected_peers_;
 
-    // Loopback port used by child actor systems to reach the registration actor
-    std::uint16_t subprocess_registration_port_{0};
-
-    std::size_t process_count_{1};
-    std::set<std::pair<ProcessRank, ProcessRank>> connected_peers_;
-
-    enum class UnitState { accepting_tasks, removal_requested, stopping, failed };
+    enum class UnitState { accepting_tasks, removal_requested, reaping, stopping, failed };
 
     struct UnitBinding {
         std::string feature_id_;
@@ -913,6 +895,8 @@ class Job {
         caf::actor simulation_unit_actor_;
         std::optional<std::size_t> active_task_index_;
         UnitState state_{UnitState::accepting_tasks};
+        std::uint64_t launch_id_{0};
+        caf::disposable deadline_;
     };
 
     // Bindings retain identity after execution resources are released
@@ -1164,7 +1148,7 @@ class Runtime {
 
     /// Rank zero owns the orchestrator and accepts application submissions.
     bool is_coordinator() const {
-        return rank() == 0;
+        return distributed_ && rank() == 0;
     }
 
     /// Wait for the coordinator on a nonzero rank and return the process exit status.
@@ -1192,7 +1176,11 @@ class Runtime {
     }
 
   private:
+    friend int run_subprocess_worker(int, char*[], const TaskExecutorRegistry&,
+                                     TaskExecutorId);
+    Runtime(const TaskExecutorRegistry&, RuntimeOptions, bool subprocess);
     void start_actor_system();
+    caf::actor process_manager_actor_;
 
     // Application promises for root jobs submitted through Runtime::submit_job()
     using PendingJobs = std::unordered_map<JobId, std::promise<JobRecord>>;

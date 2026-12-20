@@ -28,14 +28,22 @@ sequenceDiagram
     O->>J: spawn Job
     O-)J: get_atom
     J->>J: JobController::initialize(job)
+    participant P as process_manager_actor
+    J-)P: Request unit on first dispatch
     create participant U as simulation_unit_actor
-    J->>U: spawn SimulationUnit<br/>on first dispatch
+    P->>U: spawn SimulationUnit
+    P-->>J: Unit handle
     U->>U: Construct TaskExecutor once
 
     loop Tasks assigned to this unit
         J-)U: Task ID, operation, and referenced producers
         U->>U: Fetch referenced inputs before execution
+        U-)J: Inputs ready
+        J->>J: Start task timer
+        J-)U: Execute task
         U->>U: TaskExecutor::execute(task)
+        U-)J: Execution finished
+        J->>J: Cancel task timer
         U->>U: Store output under its task ID
         U-->>J: Completion and any requested output
         J->>J: Store completion record<br/>Save completed task ID<br/>for controller callback
@@ -45,7 +53,8 @@ sequenceDiagram
     J-)U: shutdown_atom
     U->>U: Release executor
     destroy U
-    U-->>J: CAF termination<br/>notification
+    U-->>P: CAF termination notification
+    P-)J: Unit exited
     J->>J: JobController::finalize()
     J->>J: Record elapsed job runtime
     J->>J: Write job JSON record<br/>if file output is enabled

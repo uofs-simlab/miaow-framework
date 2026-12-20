@@ -101,12 +101,19 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry)
 
 // Each process owns a CAF actor system. Only rank zero creates an orchestrator.
 Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOptions options)
+    : Runtime(task_executor_registry, std::move(options), false) {}
+
+Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOptions options,
+                 bool subprocess)
     : task_executor_registry_(
           std::make_shared<const TaskExecutorRegistry>(task_executor_registry)),
       runtime_options_(std::move(options)) {
     // initialize CAF global meta objects exactly once in a thread-safe way
     initialize_caf_once();
-    distributed_ = std::make_unique<core::DistributedRuntime>();
+    // A subprocess inherits the launcher's environment but has no rank of its own.
+    if (!subprocess) {
+        distributed_ = std::make_unique<core::DistributedRuntime>();
+    }
     start_actor_system();
 }
 
@@ -138,32 +145,33 @@ void Runtime::start_actor_system() try {
     }
     const bool needs_subprocess_listener =
         task_executor_registry_->has_subprocess_executor();
-    if (needs_subprocess_listener || process_count() > 1) {
+    if (!distributed_ || needs_subprocess_listener || process_count() > 1) {
         actor_system_config_->load<caf::io::middleman>();
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
 
-    // Children connect back to this one Runtime-local actor through the middleman
-    caf::actor subprocess_registration_actor;
-    std::uint16_t subprocess_registration_port = 0;
+    // The manager outlives the jobs counted by await_all_actors_done().
+    process_manager_actor_ = actor_system_->spawn<caf::hidden>(
+        caf::actor_from_state<core::ProcessManager>, distributed_.get(),
+        task_executor_registry_, runtime_options_.subprocess_shutdown_grace_period_);
+    if (!distributed_) {
+        return;
+    }
     if (needs_subprocess_listener) {
-        subprocess_registration_actor = actor_system_->spawn(core::subprocess_registration);
-        const caf::expected<std::uint16_t> port =
-            actor_system_->middleman().publish(subprocess_registration_actor, 0,
+        const auto port =
+            actor_system_->middleman().publish(process_manager_actor_, 0,
                                                core::subprocess_registration_host);
         if (!port) {
-            // Stop the registration actor before actor-system destruction
-            caf::anon_send_exit(subprocess_registration_actor,
-                                caf::exit_reason::user_shutdown);
-            throw std::runtime_error("failed to publish subprocess registration actor: " +
+            throw std::runtime_error("failed to publish process manager: " +
                                      caf::to_string(port.error()));
         }
-        subprocess_registration_port = *port;
+        distributed_->subprocess_port_ = *port;
     }
 
-    if (process_count() > 1) {
-        distributed_->connect(*actor_system_, task_executor_registry_, runtime_options_,
-                              subprocess_registration_actor, subprocess_registration_port);
+    if (process_count() == 1) {
+        distributed_->process_manager_actors_ = {process_manager_actor_};
+    } else {
+        distributed_->connect(*actor_system_, process_manager_actor_);
         if (!is_coordinator()) {
             return;
         }
@@ -172,10 +180,8 @@ void Runtime::start_actor_system() try {
     // Spawn the shared orchestrator for job and workflow submission and completion
     orchestrator_actor_ =
         actor_system_->spawn(caf::actor_from_state<core::Orchestrator>, runtime_options_,
-                             run_directory_, task_executor_registry_,
-                             subprocess_registration_actor, subprocess_registration_port,
-                             distributed_.get(), &next_job_id_, &pending_results_mutex_,
-                             &pending_jobs_, &pending_workflows_);
+                             run_directory_, distributed_.get(), &next_job_id_,
+                             &pending_results_mutex_, &pending_jobs_, &pending_workflows_);
 } catch (const std::exception& exception) {
     // Peers may be waiting in the PMIx collective even before CAF registration.
     if (process_count() > 1) {
@@ -204,15 +210,28 @@ Runtime::~Runtime() {
     }
 
     if (orchestrator_actor_) {
-        // Runtime -> orchestrator_actor: stop workflows, jobs, and child registration
+        // Runtime -> orchestrator_actor: stop workflows and jobs
         caf::anon_mail(core::shutdown_atom_v).urgent().send(orchestrator_actor_);
     }
 
     // Wait for unit cleanup before removing the empty diagnostic root
     orchestrator_actor_ = caf::actor{};
-    if (process_count() > 1) {
-        distributed_->shutdown(*actor_system_);
+    if (distributed_ && rank() != 0) {
+        // Nonzero ranks wait for the coordinator to end the session.
+        caf::scoped_actor self{*actor_system_};
+        self->wait_for(process_manager_actor_);
+    } else {
+        actor_system_->await_all_actors_done();
+        caf::scoped_actor self{*actor_system_};
+        self->mail(caf::close_atom_v).send(process_manager_actor_);
+        if (distributed_) {
+            self->wait_for(distributed_->process_manager_actors_);
+            distributed_->process_manager_actors_.clear();
+        } else {
+            self->wait_for(process_manager_actor_);
+        }
     }
+    process_manager_actor_ = {};
     actor_system_.reset();
     if (!run_directory_.empty()) {
         std::error_code ignored_error;
@@ -226,14 +245,18 @@ ProcessRank Runtime::rank() const {
 }
 
 std::size_t Runtime::process_count() const {
-    return distributed_->process_count();
+    return distributed_ ? distributed_->process_count() : 1;
 }
 
 int Runtime::wait_for_shutdown() const {
-    if (!is_coordinator()) {
-        return distributed_->wait_for_shutdown(*actor_system_);
+    if (is_coordinator() || !distributed_) {
+        throw std::logic_error("only non-coordinator ranks wait for shutdown");
     }
-    throw std::logic_error("only non-coordinator ranks wait for shutdown");
+    caf::scoped_actor self{*actor_system_};
+    self->monitor(process_manager_actor_);
+    int status = 0;
+    self->receive([&](const caf::down_msg& message) { status = message.reason ? 1 : 0; });
+    return status;
 }
 
 Job::Job() = default;

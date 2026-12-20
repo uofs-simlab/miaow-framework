@@ -1,3 +1,4 @@
+#include "distributed.hpp"
 #include "internal.hpp"
 #include "core/build_info.hpp"
 #include "miaow_io.hpp"
@@ -88,7 +89,7 @@ void Job::write_job_record(const JobRecord& record) const {
         nlohmann::ordered_json entry{{"unit_id", index},
                                      {"label", unit.feature_id_},
                                      {"task_executor_id", unit.task_executor_id_}};
-        if (process_count_ > 1 && unit.process_rank_) {
+        if (distributed_->process_count() > 1 && unit.process_rank_) {
             entry["process_rank"] = *unit.process_rank_;
         }
         output << (index == 0 ? "\n" : ",\n") << entry.dump();

@@ -22,7 +22,7 @@ config:
 sequenceDiagram
     box transparent Parent process
         participant J as job_actor
-        participant U as subprocess_actor
+        participant U as process_manager_actor
     end
     box transparent Persistent subprocess
         participant P as Child process
@@ -31,7 +31,7 @@ sequenceDiagram
     J-)U: shutdown_atom
     alt Registered unit and positive grace period
         U->>P: Request unit shutdown
-        Note over P: Finish active handler,<br/>return from run_subprocess_worker(),<br/>and destroy child-owned resources
+        Note over P: Finish active call, release executor,<br/>and close the child runtime
     else No registered unit or no grace period
         U->>P: SIGKILL (process)
     end
@@ -41,13 +41,11 @@ sequenceDiagram
             opt Shutdown grace deadline expires
                 U->>P: SIGKILL (process)
             end
-            U-)U: poll_subprocess_exit_atom<br/>(delayed)
+            U-)U: Schedule next exit check
         end
     end
     destroy P
     P-->>U: Child exit status<br/>collected by waitpid()
     U->>U: Release child resources
-    U->>U: quit()
-    destroy U
-    U-->>J: CAF termination<br/>notification
+    U-)J: Unit exited
     J->>J: unit_terminated()

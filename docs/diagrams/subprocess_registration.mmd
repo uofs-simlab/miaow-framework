@@ -22,30 +22,28 @@ config:
 sequenceDiagram
     box transparent Parent process
         participant J as job_actor
-        participant S as subprocess_actor
-        participant Reg as subprocess_registration_actor
+        participant P as process_manager_actor
     end
     box transparent Persistent subprocess
-        participant A as caf::scoped_actor
+        participant C as process_manager_actor
         participant U as simulation_unit_actor
     end
 
-    J-)S: First task and producer handles
-    S->>S: Register supervisor ID with CAF
-    S->>S: posix_spawn() with port and ID
-    Note over A,U: Child starts its actor system<br/>and spawns SimulationUnit
-    A-)Reg: Supervisor ID and unit handle
-    Reg-)S: Unit handle
-    S->>S: Monitor unit
-    opt No input references
-        S->>S: Start task timer
-    end
-    S-)U: First task and producer handles
-    opt Task has input references
-        U->>U: Resolve referenced inputs
-        U-)S: Starting task
-        S->>S: Start task timer
-    end
-    U->>U: Run handler and retain output
-    U-->>S: Completion and any requested output
-    S-->>J: Completion and any requested output
+    J-)P: Request unit with launch ID
+    P->>P: posix_spawn() with port and launch ID
+    Note over C,U: Child runtime starts its process manager
+    C->>U: spawn SimulationUnit
+    U->>U: Construct TaskExecutor
+    U-)P: Launch ID and unit handle
+    P->>P: Monitor unit
+    P-->>J: Unit handle and launch ID
+    J-)U: First task and producer handles
+    U->>U: Resolve referenced inputs
+    U-)J: Inputs ready
+    J->>J: Start task timer
+    J-)U: Execute task
+    U->>U: TaskExecutor::execute(task)
+    U-)J: Execution finished
+    J->>J: Cancel task timer
+    U->>U: Store output under its task ID
+    U-->>J: Completion and any requested output

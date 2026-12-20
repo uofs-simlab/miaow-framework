@@ -41,18 +41,14 @@ CAF_ALLOW_UNSAFE_MESSAGE_TYPE(std::shared_ptr<miaow::core::WorkflowSubmission>)
 // Register the internal types and atoms carried by MIAOW actor messages
 CAF_BEGIN_TYPE_ID_BLOCK(miaow_internal_module, caf::id_block::miaow_module::end)
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::Job>))
-CAF_ADD_TYPE_ID(miaow_internal_module, (std::optional<miaow::ProcessRank>))
 // Job deadline for the receiving job actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, job_timeout_atom, "jobtout")
 // Shutdown request for an orchestrator, job, or simulation unit actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, shutdown_atom, "shutdown")
 // Child registration carrying a launch ID and simulation-unit actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, register_subprocess_unit_atom, "regsubpr")
-// Startup deadline for the one child owned by this supervisor
-CAF_ADD_ATOM(miaow_internal_module, miaow::core, subprocess_startup_timeout_atom,
-             "substart")
-// Poll the stopping child process for exit
-CAF_ADD_ATOM(miaow_internal_module, miaow::core, poll_subprocess_exit_atom, "pollsub")
+// The manager reports termination after releasing the unit's resources.
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, unit_exit_atom, "unitexit")
 // Request one shared worker slot for the supplied job ID
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, request_worker_slot_atom, "reqslot")
 // Grant one reserved worker slot
@@ -65,9 +61,12 @@ CAF_ADD_ATOM(miaow_internal_module, miaow::core, submit_child_atom, "subchild")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, execute_task_atom, "execute")
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::optional<caf::config_value>))
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, fetch_output_atom, "fetchout")
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, missing_output_atom, "missingout")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, release_output_atom, "releaseout")
 CAF_ADD_TYPE_ID(miaow_internal_module,
                 (std::vector<std::tuple<std::size_t, miaow::TaskId, caf::actor>>))
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, inputs_ready_atom, "inputsready")
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, task_finished_atom, "taskdone")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, task_timeout_atom, "tasktout")
 CAF_END_TYPE_ID_BLOCK(miaow_internal_module)
 
@@ -104,59 +103,53 @@ struct SubprocessPaths {
     bool temporary_control_dir_{false};
 };
 
-// One actor on the launching rank owns the child PID until waitpid reaps it.
-class Subprocess {
+// Each process creates units from its own registry. Only the launching process
+// owns the PID and can report when the operating system has reaped the child.
+class ProcessManager {
   public:
-    Subprocess(caf::event_based_actor* self,
-               TaskExecutorRegistry::SubprocessRegistration registration,
-               std::uint16_t port, std::chrono::milliseconds task_timeout,
-               std::chrono::milliseconds grace_period, std::string log_directory,
-               caf::actor job_actor);
-    ~Subprocess();
+    caf::event_based_actor* self_;
+    const DistributedRuntime* distributed_;
+    std::shared_ptr<const TaskExecutorRegistry> registry_;
+    std::chrono::milliseconds shutdown_grace_period_;
+
     caf::behavior make_behavior();
 
-  private:
-    void start(SimulationUnitId unit_id);
-    void start_task_timer(TaskId id);
-    void dispatch_task(TaskId id, Task task,
-                       std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
-                       bool collect, caf::typed_response_promise<TaskResult> reply);
-    void stop(std::string failure = {});
-    void poll_exit();
-    void finish(std::optional<int> wait_status);
+    struct Child {
+        ~Child();
+        caf::actor job_actor_;
+        SimulationUnitId unit_id_;
+        caf::actor simulation_unit_actor_;
+        caf::disposable job_monitor_;
+        caf::disposable exit_poll_;
+        caf::typed_response_promise<caf::actor, std::uint64_t> registration_;
+        std::optional<SubprocessPaths> paths_;
+        std::optional<pid_t> pid_;
+        bool keep_logs_{false};
+        bool stopping_{false};
+        std::string failure_;
+        std::optional<std::chrono::steady_clock::time_point> deadline_;
+    };
 
-    caf::event_based_actor* self_;
-    TaskExecutorRegistry::SubprocessRegistration registration_;
-    std::chrono::milliseconds task_timeout_;
-    std::uint16_t port_;
-    std::chrono::milliseconds grace_period_;
-    std::string log_directory_;
-    std::function<void()> first_dispatch_;
-    std::optional<TaskId> active_task_;
-    caf::disposable deadline_;
-    std::optional<SubprocessPaths> paths_;
-    std::optional<pid_t> pid_;
-    caf::actor simulation_unit_actor_;
-    bool keep_logs_{false};
-    bool stopping_{false};
-    std::string failure_;
-    std::optional<std::chrono::steady_clock::time_point> shutdown_deadline_;
+    std::unordered_map<std::uint64_t, Child> children_;
+
+    caf::result<caf::actor, std::uint64_t> spawn(TaskExecutorId executor_id,
+                                                 SimulationUnitId unit_id,
+                                                 const std::string& log_directory,
+                                                 caf::actor parent_actor,
+                                                 std::uint64_t launch_id);
+    caf::actor local_actor(std::uint64_t id) const;
+    void stop(std::uint64_t id, std::string failure = {}, bool interrupted = false);
+    void poll_exit(std::uint64_t id);
+    void finish(std::uint64_t id, std::optional<int> wait_status);
 };
-
-// Resolve the launch ID in the actor system that owns the child.
-caf::behavior subprocess_registration(caf::event_based_actor* self);
 
 // Root actor owned by Runtime: starts jobs and workflows and delivers their results
 class Orchestrator {
   public:
     Orchestrator(caf::event_based_actor* self, RuntimeOptions runtime_options,
-                 std::string run_directory,
-                 std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-                 caf::actor subprocess_registration_actor,
-                 std::uint16_t subprocess_registration_port,
-                 const DistributedRuntime* distributed, std::atomic<JobId>* next_job_id,
-                 std::mutex* pending_results_mutex, PendingJobs* pending_jobs,
-                 PendingWorkflows* pending_workflows);
+                 std::string run_directory, const DistributedRuntime* distributed,
+                 std::atomic<JobId>* next_job_id, std::mutex* pending_results_mutex,
+                 PendingJobs* pending_jobs, PendingWorkflows* pending_workflows);
 
     caf::behavior make_behavior();
 
@@ -174,12 +167,7 @@ class Orchestrator {
     caf::event_based_actor* self_;
     RuntimeOptions runtime_options_;
     std::string run_directory_;
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
-    caf::actor subprocess_registration_actor_;
-    std::uint16_t subprocess_registration_port_;
-
     const DistributedRuntime* distributed_;
-    ProcessRank next_process_rank_{0};
 
     // Runtime-owned job ID counter shared by root jobs and workflow child jobs
     std::atomic<JobId>* next_job_id_;
