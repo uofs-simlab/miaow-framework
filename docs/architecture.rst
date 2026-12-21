@@ -191,7 +191,7 @@ Releasing task data and removing simulation units
 
 Use the running ``Job&`` supplied to the controller. Unit removal can be requested in ``initialize()`` or ``callback()``. Release task data in ``callback()`` once the task has a completion record. Calling either method before submission throws ``std::logic_error``.
 
-- ``job.release_task_data(producer)`` releases one completed task's data. New references to its output are rejected. Queued consumers that require the output fail before dispatch. A dispatched consumer may still be fetching the output, so the producing unit keeps it until those consumers finish or fail.
+- ``job.release_task_data(producer)`` releases one completed task's data and rejects new references to its output. Queued consumers that need the output fail before dispatch. Once the job removes a consumer from the queue and reserves its worker slot, that consumer retains access even while the process manager creates its unit or connects two ranks. The producer keeps the output until the last such consumer finishes or fails.
 - ``job.remove_unit(unit_id)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
 
 For a BMI ``cache_sequence`` task, the output is an integer program ID. Releasing the task data discards the stored output. The instructions in ``BmiTaskExecutor::cached_sequences_`` remain available until model finalization or executor destruction.
