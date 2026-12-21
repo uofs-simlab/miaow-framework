@@ -802,8 +802,9 @@ class Job {
     /// Release a completed task's arguments, dependencies, output references, and
     /// collected value. Call from JobController::callback() once the task has a
     /// completion record. Repeated release is harmless.
-    /// Queued tasks that require the released output fail. Already dispatched consumers
-    /// retain access to the producer's value until they finish fetching and executing.
+    /// Queued consumers that need the output fail. Once the job removes a consumer
+    /// from the queue and reserves its slot, the consumer retains access until it
+    /// finishes or fails, even if its unit or peer connection is still being created.
     /// New references to the output are rejected. Completion-only dependencies remain
     /// valid because the record, timing, and task identity survive release.
     void release_task_data(TaskId task_id);
