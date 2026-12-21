@@ -519,6 +519,7 @@ void Job::send_task(std::size_t task_index) {
     execution_task.task_output_dir_ = task.task_output_dir_;
     execution_task.program_ = task.program_;
     UnitBinding& unit = units_[unit_index];
+    const std::size_t new_program_id = unit.program_ids_.size();
     std::shared_ptr<const std::vector<BmiInstruction>> new_program;
     if (task.operation_ == "finalize") {
         unit.program_ids_.clear();
@@ -528,7 +529,7 @@ void Job::send_task(std::size_t task_index) {
         const auto found = unit.program_ids_.find(instructions);
         if (found == unit.program_ids_.end()) {
             new_program = instructions;
-            execution_task.program_id_ = unit.program_ids_.size();
+            execution_task.program_id_ = new_program_id;
         } else {
             execution_task.program_id_ = found->second;
             execution_task.program_.reset();
@@ -557,10 +558,10 @@ void Job::send_task(std::size_t task_index) {
                std::move(inputs), task.deliver_output_to_job_)
         .request(units_[unit_index].simulation_unit_actor_, caf::infinite)
         .then(
-            [this, unit_index, task_index, new_program](TaskResult result) {
+            [this, unit_index, task_index, new_program, new_program_id](TaskResult result) {
                 if (new_program && result.record_.status_ == TaskStatus::succeeded) {
                     auto& ids = units_[unit_index].program_ids_;
-                    ids.emplace(new_program, ids.size());
+                    ids.emplace(new_program, new_program_id);
                 }
                 complete_task(unit_index, task_index, std::move(result));
             },
