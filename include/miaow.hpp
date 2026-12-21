@@ -91,6 +91,10 @@ inline TaskOutputReference output_of(TaskId producer) {
     return TaskOutputReference{producer};
 }
 
+/// A task accepts an executor operation name or a complete BMI program.
+template <class T>
+concept TaskOperation = std::convertible_to<T, std::string> || std::same_as<T, BmiProgram>;
+
 /**
  * @brief Input payload routed to one registered task executor.
  *
@@ -141,22 +145,21 @@ struct Task {
 
     /// Submit a program with the same positional inputs as other operations.
     template <class... Args>
-    Task(SimulationUnitId unit_id, BmiProgram program, Args... inputs)
+    Task(SimulationUnitId unit_id, std::same_as<BmiProgram> auto program, Args... inputs)
         : operation_("sequence"), unit_id_(unit_id), program_(std::move(program)) {
         // A single CAF list is one array input, not the full task argument vector.
         append_arguments(std::move(inputs)...);
     }
 
     /// Supply the instructions for a cache_sequence task.
-    Task(SimulationUnitId unit_id, std::string operation, BmiProgram program)
+    Task(SimulationUnitId unit_id, std::string operation,
+         std::same_as<BmiProgram> auto program)
         : Task(unit_id, std::move(operation)) {
         program_ = std::move(program);
     }
 
     /// Construct an operation with explicit success prerequisites
-    template <class Operation, class... Args>
-        requires(std::convertible_to<Operation, std::string> ||
-                 std::same_as<Operation, BmiProgram>)
+    template <TaskOperation Operation, class... Args>
     Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, Operation operation,
          Args... args)
         : Task(unit_id, std::move(operation), std::move(args)...) {
@@ -164,9 +167,7 @@ struct Task {
     }
 
     /// Construct an operation with one success prerequisite
-    template <class Operation, class... Args>
-        requires(std::convertible_to<Operation, std::string> ||
-                 std::same_as<Operation, BmiProgram>)
+    template <TaskOperation Operation, class... Args>
     Task(SimulationUnitId unit_id, TaskId dependency, Operation operation, Args... args)
         : Task(unit_id, std::vector<TaskId>{dependency}, std::move(operation),
                std::move(args)...) {}
