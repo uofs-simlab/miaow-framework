@@ -55,6 +55,11 @@ struct JobRecordChecker {
                 test_case.value("job_request_timeout", nlohmann::json(20)).dump(),
                 "--output_root",
                 output_root.string()};
+            if (test_case.contains("subprocess_startup_timeout")) {
+                runtime_options.emplace_back("--subprocess_startup_timeout");
+                runtime_options.push_back(
+                    test_case.at("subprocess_startup_timeout").dump());
+            }
             std::vector<char*> runtime_arguments{arguments.argv[0]};
             for (std::string& option : runtime_options) {
                 runtime_arguments.push_back(option.data());
@@ -538,6 +543,15 @@ BOOST_FIXTURE_TEST_CASE(subprocess_launch_failure, JobRecordChecker) {
     BOOST_TEST(result(0).message_.find("failed to launch subprocess") != std::string::npos);
     BOOST_TEST((result(1).status_ == miaow::TaskStatus::succeeded));
     BOOST_TEST(caf::get<std::int64_t>(outputs.at(1)) == 1);
+}
+
+BOOST_FIXTURE_TEST_CASE(subprocess_startup_timeout, JobRecordChecker) {
+    BOOST_TEST((result(0).status_ == miaow::TaskStatus::failed));
+    BOOST_TEST(result(0).message_.find("subprocess startup timed out") !=
+               std::string::npos);
+    BOOST_TEST(result(0).message_.find("subprocess termination requested") !=
+               std::string::npos);
+    BOOST_TEST((result(1).status_ == miaow::TaskStatus::succeeded));
 }
 
 BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {

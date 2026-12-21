@@ -118,6 +118,7 @@ class ProcessManager {
     caf::event_based_actor* self_;
     PmixSession* session_;
     std::shared_ptr<const TaskExecutorRegistry> registry_;
+    std::chrono::milliseconds startup_timeout_;
     std::chrono::milliseconds shutdown_grace_period_;
 
     caf::behavior make_behavior();

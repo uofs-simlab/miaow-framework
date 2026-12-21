@@ -178,6 +178,9 @@ Examples accept the following runtime command-line options where applicable. The
    * - ``--caf_scheduler_policy``
      - ``stealing``
      - Parent CAF scheduler policy. Use ``--caf_scheduler_policy sharing`` to select the shared queue and let idle scheduler threads sleep.
+   * - ``--subprocess_startup_timeout``
+     - ``5``
+     - Positive integer seconds allowed for subprocess launch, registration, and executor construction on the launching rank.
    * - ``--task_request_timeout``
      - ``60``
      - Task-response timeout, in seconds; expiry makes the unit unavailable and notifies the controller. Only subprocess tasks are terminated; running in-process evaluations are not interrupted.
