@@ -66,6 +66,8 @@ int main(int, char* argv[]) {
     };
 
     if (runtime.process_count() == 2) {
+        // With both ranks omitted, round-robin placement assigns the source to rank 0
+        // and the receiver to rank 1.
         if (!check_job(make_job(heat, config), 0, 1)) {
             return 1;
         }
@@ -78,8 +80,8 @@ int main(int, char* argv[]) {
         return miaow::all_tasks_succeeded(handle.get()) ? 0 : 1;
     }
 
-    // Transfer between two non-coordinator ranks, then check that explicit placement
-    // leaves the round-robin order unchanged and automatic placement spans jobs.
+    // Explicit placement on ranks 1 and 2 leaves the next automatic rank at 0.
+    // The next two jobs share the round-robin sequence, wrapping from 2 to 0.
     const bool passed = check_job(make_job(heat, config, 1, 2), 1, 2) &&
                         check_job(make_job(heat, config), 0, 1) &&
                         check_job(make_job(heat, config), 2, 0);

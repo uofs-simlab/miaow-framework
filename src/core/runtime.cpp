@@ -372,8 +372,8 @@ void Job::release_task_data(TaskId task_id) {
     collected_outputs_.erase(task_id);
     task_data_released_[task_id] = true;
 
-    // Queued consumers fail on the next scheduling pass. Dispatched consumers may
-    // still be fetching, so their producer must keep its snapshot until they finish.
+    // Queued consumers fail on the next scheduling pass. Consumers with a reserved
+    // slot may still need the snapshot while their unit or connection is being created.
     if (unfinished_output_references_.contains(task_id)) {
         needs_dependency_failure_check_ = true;
     } else {
