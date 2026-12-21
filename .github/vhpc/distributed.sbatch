@@ -12,7 +12,7 @@ srun --mpi=pmix --nodes=2 --ntasks=2 --ntasks-per-node=1 build/tests/miaow_distr
 coupling=/shared/build/examples/10_model_coupling
 cd examples/10_model_coupling
 for ranks in 2 3; do
-    prterun --map-by node --bind-to none -n "$ranks" \
+    prterun --prtemca ras slurm --map-by node --bind-to none -n "$ranks" \
         "$coupling/miaow_distributed_model_coupling" \
         "$coupling/regression-output/miaow_example_10_model_coupling"
 done
