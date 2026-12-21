@@ -603,6 +603,23 @@ void SubprocessState::request_task_result() {
     Task task_payload = std::move(*active_task_);
     active_task_.reset();
 
+    // The unit sends one request at a time. Only a successful first execution
+    // makes its key available for later requests.
+    std::shared_ptr<const std::vector<BmiInstruction>> new_program;
+    if (task_payload.operation_ == "finalize") {
+        program_ids_.clear();
+    } else if (task_payload.program_ && task_payload.program_->cache_on_first_use_) {
+        const auto& instructions = task_payload.program_->instructions_;
+        const auto found = program_ids_.find(instructions);
+        if (found == program_ids_.end()) {
+            new_program = instructions;
+            task_payload.program_id_ = program_ids_.size();
+        } else {
+            task_payload.program_id_ = found->second;
+            task_payload.program_.reset();
+        }
+    }
+
     const SubprocessLaunchId launch_id = *launch_id_;
     phase_ = SubprocessPhase::waiting_for_task_result;
 
@@ -611,7 +628,10 @@ void SubprocessState::request_task_result() {
         .request(subprocess_worker_actor_, task_request_timeout_)
         .then(
             // subprocess_worker_actor -> simulation_unit_actor: return the task result
-            [this, launch_id](TaskResult task_result) {
+            [this, launch_id, new_program](TaskResult task_result) {
+                if (new_program && task_result.record_.status_ == TaskStatus::succeeded) {
+                    program_ids_.emplace(new_program, program_ids_.size());
+                }
                 handle_task_result(launch_id, std::move(task_result));
             },
             // subprocess_worker_actor -> simulation_unit_actor: report a task error

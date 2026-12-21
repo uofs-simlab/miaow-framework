@@ -55,7 +55,7 @@ class BmiTaskExecutor : public TaskExecutor {
     /// Attempt finalization when an initialized model remains at unit shutdown
     ~BmiTaskExecutor() override;
 
-    /// Execute a serial `sequence`, cache its instructions, or call a BMI operation.
+    /// Execute a serial program or call a BMI operation.
     caf::result<TaskResult> execute(const Task& task) override;
 
   protected:
@@ -70,9 +70,8 @@ class BmiTaskExecutor : public TaskExecutor {
     std::unique_ptr<bmi_api::Bmi> model_;
     bool model_failed_{false};
 
-    // Programs belong to one initialized model; IDs are not reused after finalization
-    std::unordered_map<std::int64_t, BmiProgram> cached_sequences_;
-    std::int64_t next_sequence_id_{0};
+    // Subprocess programs belong to one initialized model.
+    std::unordered_map<std::size_t, BmiProgram> cached_programs_;
 };
 
 /**

@@ -111,8 +111,11 @@ struct Task {
     /// Generic arguments for this task to pass into `TaskExecutor::execute()`
     std::vector<caf::config_value> args_;
 
-    /// Inline BMI instructions for execution or registration on a retained unit.
+    /// BMI instructions, omitted on repeat requests to a caching subprocess.
     std::optional<BmiProgram> program_;
+
+    /// Subprocess-local key sent with the first program and each reuse.
+    std::optional<std::size_t> program_id_;
 
     /// Earlier task IDs in this job that must all succeed before dispatch
     /// Used only by the parent job; not sent to executors
@@ -149,13 +152,6 @@ struct Task {
         : operation_("sequence"), unit_id_(unit_id), program_(std::move(program)) {
         // A single CAF list is one array input, not the full task argument vector.
         append_arguments(std::move(inputs)...);
-    }
-
-    /// Supply the instructions for a cache_sequence task.
-    Task(SimulationUnitId unit_id, std::string operation,
-         std::same_as<BmiProgram> auto program)
-        : Task(unit_id, std::move(operation)) {
-        program_ = std::move(program);
     }
 
     /// Construct an operation with explicit success prerequisites
@@ -1069,6 +1065,7 @@ template <class Inspector> bool inspect(Inspector& inspector, Task& task) {
         inspector.field("operation", task.operation_).fallback(std::string{}),
         inspector.field("unit_id", task.unit_id_), inspector.field("args", task.args_),
         inspector.field("program", task.program_),
+        inspector.field("program_id", task.program_id_),
         inspector.field("task_output_dir", task.task_output_dir_));
 }
 

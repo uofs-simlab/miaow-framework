@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -10,6 +12,10 @@
 #include <caf/config_value.hpp>
 
 namespace miaow {
+
+namespace core {
+class SubprocessState;
+}
 
 /// Zero-based program input. Omitting the count selects the rest of the array.
 struct BmiInput {
@@ -51,10 +57,46 @@ struct BmiGetValueAtIndices {
 using BmiInstruction =
     std::variant<BmiSetValue, BmiUpdate, BmiGetValue, BmiGetValueAtIndices>;
 
-/// Instructions executed in order as one task on an initialized model.
-using BmiProgram = std::vector<BmiInstruction>;
+/// Immutable instructions executed in order as one task on an initialized model.
+/// Copies share their instructions and retain the same cache identity.
+class BmiProgram {
+  public:
+    BmiProgram(std::initializer_list<BmiInstruction> instructions)
+        : BmiProgram(std::vector<BmiInstruction>(instructions)) {}
+
+    explicit BmiProgram(std::vector<BmiInstruction> instructions = {})
+        : instructions_(std::make_shared<const std::vector<BmiInstruction>>(
+              std::move(instructions))) {}
+
+    const std::vector<BmiInstruction>& instructions() const {
+        return *instructions_;
+    }
+
+  private:
+    friend BmiProgram cache_on_first_use(BmiProgram);
+    friend class core::SubprocessState;
+
+    std::shared_ptr<const std::vector<BmiInstruction>> instructions_;
+    bool cache_on_first_use_{false};
+};
+
+/// Send the instructions once per subprocess model, on the first execution.
+inline BmiProgram cache_on_first_use(BmiProgram program) {
+    program.cache_on_first_use_ = true;
+    return program;
+}
 
 // CAF transports the same typed instructions to a subprocess.
+template <class Inspector> bool inspect(Inspector& f, BmiProgram& program) {
+    auto get = [&]() -> const auto& {
+        return program.instructions();
+    };
+    auto set = [&](std::vector<BmiInstruction> instructions) {
+        program = BmiProgram{std::move(instructions)};
+    };
+    return f.object(program).fields(f.field("instructions", get, set));
+}
+
 template <class Inspector> bool inspect(Inspector& f, BmiInput& input) {
     return f.object(input).fields(f.field("index", input.index_),
                                   f.field("offset", input.offset_),
