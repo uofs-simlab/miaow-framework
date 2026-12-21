@@ -419,6 +419,7 @@ void Job::dispatch_tasks() {
         // records; the consumer obtains each referenced value directly from its owner.
         const Task& task = tasks_[task_index];
         Task execution_task{task.unit_id_, task.operation_, task.args_};
+        execution_task.program_ = task.program_;
         execution_task.task_output_dir_ = task.task_output_dir_;
         std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
         for (const auto& [consumer_argument_index, producer] : task.output_references_) {

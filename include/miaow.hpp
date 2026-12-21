@@ -33,6 +33,8 @@
 #include <caf/result.hpp>
 #include <caf/type_id.hpp>
 
+#include "miaow_bmi_program.hpp"
+
 namespace miaow {
 
 class Job;
@@ -105,6 +107,9 @@ struct Task {
     /// Generic arguments for this task to pass into `TaskExecutor::execute()`
     std::vector<caf::config_value> args_;
 
+    /// Inline BMI instructions for execution or registration on a retained unit.
+    std::optional<BmiProgram> program_;
+
     /// Earlier task IDs in this job that must all succeed before dispatch
     /// Used only by the parent job; not sent to executors
     std::vector<TaskId> dependencies_;
@@ -143,17 +148,30 @@ struct Task {
         (append_argument(std::move(args)), ...);
     }
 
-    /// Construct an operation with explicit success prerequisites
+    /// Submit a program with the same positional inputs as other operations.
     template <class... Args>
-    Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, std::string operation,
+    Task(SimulationUnitId unit_id, BmiProgram program, Args... inputs)
+        : Task(unit_id, "sequence", std::move(inputs)...) {
+        program_ = std::move(program);
+    }
+
+    /// Supply the instructions for a cache_sequence task.
+    Task(SimulationUnitId unit_id, std::string operation, BmiProgram program)
+        : Task(unit_id, std::move(operation)) {
+        program_ = std::move(program);
+    }
+
+    /// Construct an operation with explicit success prerequisites
+    template <class Operation, class... Args>
+    Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, Operation operation,
          Args... args)
         : Task(unit_id, std::move(operation), std::move(args)...) {
         dependencies_ = std::move(dependencies);
     }
 
     /// Construct an operation with one success prerequisite
-    template <class... Args>
-    Task(SimulationUnitId unit_id, TaskId dependency, std::string operation, Args... args)
+    template <class Operation, class... Args>
+    Task(SimulationUnitId unit_id, TaskId dependency, Operation operation, Args... args)
         : Task(unit_id, std::vector<TaskId>{dependency}, std::move(operation),
                std::move(args)...) {}
 
@@ -1039,6 +1057,7 @@ template <class Inspector> bool inspect(Inspector& inspector, Task& task) {
     return inspector.object(task).fields(
         inspector.field("operation", task.operation_).fallback(std::string{}),
         inspector.field("unit_id", task.unit_id_), inspector.field("args", task.args_),
+        inspector.field("program", task.program_),
         inspector.field("task_output_dir", task.task_output_dir_));
 }
 
@@ -1221,6 +1240,12 @@ class Runtime {
 
 // Register the public types carried by MIAOW actor messages
 CAF_BEGIN_TYPE_ID_BLOCK(miaow_module, caf::first_custom_type_id)
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiInput))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiSetValue))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiUpdate))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiGetValue))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiGetValueAtIndices))
+CAF_ADD_TYPE_ID(miaow_module, (std::vector<int>))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::Task))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::TaskResult))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::TaskTiming))
