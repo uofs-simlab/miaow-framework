@@ -12,12 +12,18 @@ build_release() {
     curl -fsSLO "https://github.com/openpmix/$project/releases/download/v${archive#*-}/$archive.tar.bz2"
     echo "$checksum  $archive.tar.bz2" | sha256sum --check
     tar -xjf "$archive.tar.bz2"
-    (cd "$archive" && ./configure --prefix="$prefix" --disable-static "$@" && make -j4 install)
+
+    # Build the Slurm component into PRRTE because PMIx cannot load plug-ins.
+    (
+        cd "$archive"
+        ./configure --prefix="$prefix" --disable-static --disable-dlopen "$@"
+        make -j4 install
+    )
 }
 
 # srun uses the PMIx server supplied by Rocky Linux.
 build_release openpmix "pmix-$MIAOW_PMIX_VERSION" "$MIAOW_PMIX_SHA256" \
-    --enable-legacy-servers --disable-dlopen
+    --enable-legacy-servers
 build_release prrte prrte-5.0.0rc3 \
     08ae026793fa3730a9fd00a3666acbdca348f09b8e4813dc642d1603f68717c8 \
     --with-pmix="$prefix" --with-slurm
