@@ -21,12 +21,14 @@ build_release() {
     )
 }
 
-# srun uses the PMIx server supplied by Rocky Linux.
-build_release openpmix "pmix-$MIAOW_PMIX_VERSION" "$MIAOW_PMIX_SHA256" \
-    --enable-legacy-servers
-build_release prrte prrte-5.0.0rc3 \
-    08ae026793fa3730a9fd00a3666acbdca348f09b8e4813dc642d1603f68717c8 \
-    --with-pmix="$prefix" --with-slurm
+if [[ ! -d "$prefix" ]]; then
+    # srun uses the PMIx server supplied by Rocky Linux.
+    build_release openpmix "pmix-$MIAOW_PMIX_VERSION" "$MIAOW_PMIX_SHA256" \
+        --enable-legacy-servers
+    build_release prrte prrte-5.0.0rc3 \
+        08ae026793fa3730a9fd00a3666acbdca348f09b8e4813dc642d1603f68717c8 \
+        --with-pmix="$prefix" --with-slurm
+fi
 
 cmake -S . -B build -DMIAOW_USE_PMIX=ON -DBUILD_TESTING=ON
 cmake --build build --parallel 4 --target miaow_distributed_runtime miaow_distributed_model_coupling

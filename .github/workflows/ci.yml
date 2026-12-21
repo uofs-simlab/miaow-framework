@@ -225,17 +225,28 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/checkout@v5
+        id: vhpc
         with:
           repository: exactlab/vhpc
           ref: 8babe110709b0e043a5081b53ade905898da1026 # v0.4.0
           path: vhpc
           persist-credentials: false
 
+      - name: Cache the vHPC runtime
+        id: runtime
+        uses: actions/cache@v5
+        with:
+          path: vhpc/runtime
+          key: vhpc-${{ runner.arch }}-${{ steps.vhpc.outputs.commit }}-${{ env.MIAOW_PMIX_SHA256 }}-${{ hashFiles('.github/vhpc/build.sh') }}
+
       - name: Start vHPC
         working-directory: vhpc
         run: |
           echo '{}' > packages.yml
           docker compose up -d --no-build --wait slurm-worker1 slurm-worker2
+          if [[ "${{ steps.runtime.outputs.cache-hit }}" == "true" ]]; then
+            docker compose cp runtime slurm-headnode:/shared/
+          fi
 
       - name: Build the distributed tests on the shared volume
         working-directory: vhpc
@@ -246,6 +257,9 @@ jobs:
           git -C .. archive HEAD | docker compose exec -T -u user slurm-headnode tar -x -C /shared
           docker compose exec -T -u user -w /shared -e MIAOW_PMIX_VERSION -e MIAOW_PMIX_SHA256 \
             slurm-headnode bash .github/vhpc/build.sh
+          if [[ "${{ steps.runtime.outputs.cache-hit }}" != "true" ]]; then
+            docker compose cp slurm-headnode:/shared/runtime .
+          fi
 
       - name: Run the distributed tests under Slurm
         working-directory: vhpc
