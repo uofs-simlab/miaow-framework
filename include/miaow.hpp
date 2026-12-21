@@ -136,23 +136,15 @@ struct Task {
     template <class... Args>
     Task(SimulationUnitId unit_id, std::string operation, Args... args)
         : Task(unit_id, std::move(operation)) {
-        args_.reserve(sizeof...(Args));
-        const auto append_argument = [this](auto value) {
-            if constexpr (std::same_as<decltype(value), TaskOutputReference>) {
-                output_references_.emplace(args_.size(), value.task_id_);
-                args_.emplace_back();
-            } else {
-                args_.emplace_back(std::move(value));
-            }
-        };
-        (append_argument(std::move(args)), ...);
+        append_arguments(std::move(args)...);
     }
 
     /// Submit a program with the same positional inputs as other operations.
     template <class... Args>
     Task(SimulationUnitId unit_id, BmiProgram program, Args... inputs)
-        : Task(unit_id, "sequence", std::move(inputs)...) {
-        program_ = std::move(program);
+        : operation_("sequence"), unit_id_(unit_id), program_(std::move(program)) {
+        // A single CAF list is one array input, not the full task argument vector.
+        append_arguments(std::move(inputs)...);
     }
 
     /// Supply the instructions for a cache_sequence task.
@@ -163,6 +155,8 @@ struct Task {
 
     /// Construct an operation with explicit success prerequisites
     template <class Operation, class... Args>
+        requires(std::convertible_to<Operation, std::string> ||
+                 std::same_as<Operation, BmiProgram>)
     Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, Operation operation,
          Args... args)
         : Task(unit_id, std::move(operation), std::move(args)...) {
@@ -171,6 +165,8 @@ struct Task {
 
     /// Construct an operation with one success prerequisite
     template <class Operation, class... Args>
+        requires(std::convertible_to<Operation, std::string> ||
+                 std::same_as<Operation, BmiProgram>)
     Task(SimulationUnitId unit_id, TaskId dependency, Operation operation, Args... args)
         : Task(unit_id, std::vector<TaskId>{dependency}, std::move(operation),
                std::move(args)...) {}
@@ -185,6 +181,20 @@ struct Task {
             return nullptr;
         }
         return caf::get_if<std::string>(&args_[arg_index]);
+    }
+
+  private:
+    template <class... Args> void append_arguments(Args... args) {
+        args_.reserve(sizeof...(Args));
+        const auto append_argument = [this](auto value) {
+            if constexpr (std::same_as<decltype(value), TaskOutputReference>) {
+                output_references_.emplace(args_.size(), value.task_id_);
+                args_.emplace_back();
+            } else {
+                args_.emplace_back(std::move(value));
+            }
+        };
+        (append_argument(std::move(args)), ...);
     }
 };
 

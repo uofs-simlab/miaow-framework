@@ -65,9 +65,6 @@ class BmiTaskExecutor : public TaskExecutor {
     explicit BmiTaskExecutor(ModelFactory model_factory);
 
   private:
-    /// Execute one operation or a serial sequence using the retained model.
-    TaskResult execute_operation(const Task& task);
-
     // Factory captures must outlive model finalization and destruction
     ModelFactory model_factory_;
     std::unique_ptr<bmi_api::Bmi> model_;
