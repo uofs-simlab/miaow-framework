@@ -117,6 +117,62 @@ void write_variable(bmi_api::Bmi& model, const std::string& name,
     throw std::runtime_error("unsupported BMI variable type '" + type + "'");
 }
 
+// Inputs follow the cached program ID, if present. Borrow slices until the call returns.
+std::span<const caf::config_value> input_values(std::span<const caf::config_value> inputs,
+                                                BmiInput input) {
+    if (input.index_ >= inputs.size()) {
+        throw std::out_of_range("sequence slice input is outside the task arguments");
+    }
+    const auto& values = caf::get<caf::config_value::list>(inputs[input.index_]);
+    if (input.offset_ > values.size() || input.count_ > values.size() - input.offset_) {
+        throw std::out_of_range("sequence slice is outside its input array");
+    }
+    return std::span{values}.subspan(input.offset_,
+                                     input.count_.value_or(std::dynamic_extent));
+}
+
+std::vector<int> read_indices(const caf::config_value& argument) {
+    caf::expected<std::vector<int>> indices = caf::get_as<std::vector<int>>(argument);
+    if (!indices) {
+        throw std::runtime_error(caf::to_string(indices.error()));
+    }
+    return std::move(*indices);
+}
+
+void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
+                     std::span<const caf::config_value> inputs,
+                     caf::config_value::list& output, std::string_view& operation) {
+    for (const BmiInstruction& instruction : program) {
+        if (const auto* setter = std::get_if<BmiSetValue>(&instruction)) {
+            operation = "set_value";
+            if (const auto* input = std::get_if<BmiInput>(&setter->values_)) {
+                write_variable(model, setter->name_, input_values(inputs, *input));
+            } else {
+                write_variable(model, setter->name_,
+                               std::get<caf::config_value::list>(setter->values_));
+            }
+        } else if (std::holds_alternative<BmiUpdate>(instruction)) {
+            operation = "update";
+            model.Update();
+        } else if (const auto* getter = std::get_if<BmiGetValue>(&instruction)) {
+            operation = "get_value";
+            read_variable(model, getter->name_, output);
+        } else {
+            operation = "get_value_at_indices";
+            const auto& indexed = std::get<BmiGetValueAtIndices>(instruction);
+            std::vector<int> indices;
+            if (const auto* input = std::get_if<BmiInput>(&indexed.indices_)) {
+                const auto values = input_values(inputs, *input);
+                indices = read_indices(caf::config_value{
+                    caf::config_value::list{values.begin(), values.end()}});
+            } else {
+                indices = std::get<std::vector<int>>(indexed.indices_);
+            }
+            read_variable(model, indexed.name_, output, &indices);
+        }
+    }
+}
+
 // Seconds per unit reported by the model clock
 double seconds_per_time_unit(std::string_view raw_units) {
     std::string units(raw_units);
@@ -322,70 +378,29 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
         // Retain one program for subsequent sequence tasks on this unit
         if (task.operation_ == "cache_sequence") {
             const std::int64_t sequence_id = next_sequence_id_;
-            cached_sequences_.emplace(sequence_id,
-                                      caf::get<caf::config_value::list>(task.args_.at(0)));
+            cached_sequences_.emplace(sequence_id, task.program_.value());
             ++next_sequence_id_;
             return TaskResult{TaskStatus::succeeded, {}, caf::config_value{sequence_id}};
         }
 
-        // Resolve slices locally and execute each BMI operation before the next.
         if (task.operation_ == "sequence") {
-            caf::config_value::list output;
-            const caf::config_value& program = task.args_.at(0);
-            const auto* instructions = caf::get_if<caf::config_value::list>(&program);
-            if (!instructions) {
-                instructions = &cached_sequences_.at(caf::get<std::int64_t>(program));
+            std::span<const caf::config_value> inputs = task.args_;
+            const BmiProgram& program =
+                task.program_
+                    ? *task.program_
+                    : cached_sequences_.at(caf::get<std::int64_t>(task.args_.at(0)));
+            if (!task.program_) {
+                inputs = inputs.subspan(1);
             }
-            for (const caf::config_value& encoded : *instructions) {
-                const auto& instruction = caf::get<caf::config_value::list>(encoded);
-                Task operation{task.unit_id_, caf::get<std::string>(instruction.at(0))};
-                if (operation.operation_ != "update" &&
-                    operation.operation_ != "set_value" &&
-                    operation.operation_ != "get_value" &&
-                    operation.operation_ != "get_value_at_indices") {
-                    throw std::runtime_error("unsupported sequence operation '" +
-                                             operation.operation_ + "'");
-                }
-                for (std::size_t index = 1; index < instruction.size(); ++index) {
-                    const caf::config_value& argument = instruction[index];
-                    if (const auto* slice =
-                            caf::get_if<caf::config_value::dictionary>(&argument)) {
-                        const auto input = caf::get_as<std::size_t>(*slice, "input");
-                        const auto offset = caf::get_as<std::size_t>(*slice, "offset");
-                        const auto count = caf::get_as<std::size_t>(*slice, "count");
-                        if (!input || !offset || !count) {
-                            throw std::runtime_error(
-                                "sequence slice requires non-negative input, offset, "
-                                "and count");
-                        }
-                        if (*input >= task.args_.size() - 1) {
-                            throw std::out_of_range(
-                                "sequence slice input is outside the task arguments");
-                        }
-                        const auto& values =
-                            caf::get<caf::config_value::list>(task.args_.at(*input + 1));
-                        if (*offset > values.size() || *count > values.size() - *offset) {
-                            throw std::out_of_range(
-                                "sequence slice is outside its input array");
-                        }
-                        operation.args_.emplace_back(
-                            caf::config_value::list{values.begin() + *offset,
-                                                    values.begin() + *offset + *count});
-                    } else {
-                        operation.args_.push_back(argument);
-                    }
-                }
-                TaskResult result = execute_operation(operation);
-                if (result.record_.status_ != TaskStatus::succeeded) {
-                    result.record_.message_ =
-                        "sequence/" + operation.operation_ + ": " + result.record_.message_;
-                    return result;
-                }
-                if (operation.operation_ == "get_value" ||
-                    operation.operation_ == "get_value_at_indices") {
-                    const auto& values = caf::get<caf::config_value::list>(result.output_);
-                    output.insert(output.end(), values.begin(), values.end());
-                }
+            caf::config_value::list output;
+            std::string_view operation;
+            try {
+                execute_program(*model_, program, inputs, output, operation);
+            } catch (...) {
+                model_failed_ = true;
+                return make_failed_task_result(std::current_exception(),
+                                               "sequence/" + std::string(operation) +
+                                                   ": BMI error");
             }
             return TaskResult{TaskStatus::succeeded,
                               {},
@@ -411,12 +426,7 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
             std::vector<int> indices;
             std::vector<int>* selected_indices = nullptr;
             if (task.operation_ == "get_value_at_indices") {
-                caf::expected<std::vector<int>> converted =
-                    caf::get_as<std::vector<int>>(task.args_.at(1));
-                if (!converted) {
-                    throw std::runtime_error(caf::to_string(converted.error()));
-                }
-                indices = std::move(*converted);
+                indices = read_indices(task.args_.at(1));
                 selected_indices = &indices;
             }
             caf::config_value::list output;

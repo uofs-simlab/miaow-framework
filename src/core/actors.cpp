@@ -516,6 +516,7 @@ void Job::send_task(std::size_t task_index) {
     // Send producer addresses so the consumer can fetch each output from its owner.
     Task execution_task{task.unit_id_, task.operation_, task.args_};
     execution_task.task_output_dir_ = task.task_output_dir_;
+    execution_task.program_ = task.program_;
     std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
     for (const auto& [consumer_argument_index, producer] : task.output_references_) {
         // CAF cannot deserialize null placeholders in argument lists. The consumer

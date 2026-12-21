@@ -334,17 +334,17 @@ inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& 
 
     // Write the field from an input slice, then read in the requested index order
     const std::string temperature = "plate_surface__temperature";
-    miaow::BmiSequence sequence;
-    sequence.set_value_from_input(temperature, 0, 1, 25);
-    sequence.get_value_at_indices(temperature, {4, 1, 3});
-    const miaow::TaskId cached = job.add_task(unit, initialized, "cache_sequence",
-                                              std::move(sequence).instructions());
+    const miaow::BmiProgram program{miaow::BmiSetValue{temperature,
+                                                       miaow::BmiInput{0, 1, 25}},
+                                    miaow::BmiGetValueAtIndices{temperature,
+                                                                std::vector<int>{4, 1, 3}}};
+    const miaow::TaskId cached = job.add_task(unit, initialized, "cache_sequence", program);
     std::vector<double> values;
     for (int index = 0; index <= 25; ++index) {
         values.push_back(static_cast<double>(index));
     }
     const miaow::TaskId executed =
-        job.add_task(unit, cached, "sequence", miaow::output_of(cached), std::move(values));
+        job.add_task(unit, "sequence", miaow::output_of(cached), std::move(values));
     job.request_output(executed);
     job.add_task(unit, executed, "finalize");
 }
