@@ -114,9 +114,6 @@ struct Task {
     /// BMI instructions, omitted on repeat requests to a caching subprocess.
     std::optional<BmiProgram> program_;
 
-    /// Subprocess-local key sent with the first program and each reuse.
-    std::optional<std::size_t> program_id_;
-
     /// Earlier task IDs in this job that must all succeed before dispatch
     /// Used only by the parent job; not sent to executors
     std::vector<TaskId> dependencies_;
@@ -181,6 +178,13 @@ struct Task {
     }
 
   private:
+    friend class core::SubprocessState;
+    friend class BmiTaskExecutor;
+    template <class Inspector> friend bool inspect(Inspector&, Task&);
+
+    // Subprocess-local key sent with the first program and each reuse.
+    std::optional<std::size_t> program_id_;
+
     template <class... Args> void append_arguments(Args... args) {
         args_.reserve(sizeof...(Args));
         const auto append_argument = [this](auto value) {

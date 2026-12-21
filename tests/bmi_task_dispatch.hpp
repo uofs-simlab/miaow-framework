@@ -342,7 +342,9 @@ inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& 
     for (int index = 0; index <= 25; ++index) {
         values.push_back(static_cast<double>(index));
     }
-    const miaow::TaskId first = job.add_task(unit, initialized, program, values);
+    // Start with zeros so the ordered read must reflect the second input.
+    const miaow::TaskId first =
+        job.add_task(unit, initialized, program, std::vector<double>(values.size(), 0.0));
     const miaow::TaskId executed = job.add_task(unit, first, program, std::move(values));
     job.request_output(executed);
     job.add_task(unit, executed, "finalize");

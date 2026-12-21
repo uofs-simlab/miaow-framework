@@ -605,6 +605,7 @@ void SubprocessState::request_task_result() {
 
     // The unit sends one request at a time. Only a successful first execution
     // makes its key available for later requests.
+    const std::size_t new_program_id = program_ids_.size();
     std::shared_ptr<const std::vector<BmiInstruction>> new_program;
     if (task_payload.operation_ == "finalize") {
         program_ids_.clear();
@@ -613,7 +614,7 @@ void SubprocessState::request_task_result() {
         const auto found = program_ids_.find(instructions);
         if (found == program_ids_.end()) {
             new_program = instructions;
-            task_payload.program_id_ = program_ids_.size();
+            task_payload.program_id_ = new_program_id;
         } else {
             task_payload.program_id_ = found->second;
             task_payload.program_.reset();
@@ -628,9 +629,9 @@ void SubprocessState::request_task_result() {
         .request(subprocess_worker_actor_, task_request_timeout_)
         .then(
             // subprocess_worker_actor -> simulation_unit_actor: return the task result
-            [this, launch_id, new_program](TaskResult task_result) {
+            [this, launch_id, new_program, new_program_id](TaskResult task_result) {
                 if (new_program && task_result.record_.status_ == TaskStatus::succeeded) {
-                    program_ids_.emplace(new_program, program_ids_.size());
+                    program_ids_.emplace(new_program, new_program_id);
                 }
                 handle_task_result(launch_id, std::move(task_result));
             },

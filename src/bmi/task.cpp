@@ -113,7 +113,7 @@ void write_variable(bmi_api::Bmi& model, const std::string& name,
                        [&]<class Value> { set_value<Value>(model, name, input); });
 }
 
-// Inputs follow the cached program ID, if present. Borrow slices until the call returns.
+// Borrow slices until the call returns.
 std::span<const caf::config_value> input_values(std::span<const caf::config_value> inputs,
                                                 BmiInput input) {
     if (input.index_ >= inputs.size()) {

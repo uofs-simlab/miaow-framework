@@ -147,13 +147,13 @@ In-process tasks share the instructions of a program automatically. For subproce
 
 .. code-block:: cpp
 
-   const auto regular = miaow::cache_on_first_use(program);
+   const miaow::BmiProgram cached_program = miaow::cache_on_first_use(program);
    miaow::TaskId previous = initialized;
    for (miaow::TaskId forcing : temperature_tasks) {
        previous = job.add_task(
            unit,                        // Retained model
            previous,                    // Ordering prerequisite
-           regular,                     // Same program on every call
+           cached_program,              // Same program on every call
            miaow::output_of(forcing));  // Input 0 for this call
    }
 
