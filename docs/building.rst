@@ -61,11 +61,13 @@ PMIx and PRRTE
 
 To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the startup and model coupling tests when it finds ``prterun``.
 
+The ``pmix`` preset enables ``MIAOW_USE_PMIX`` in ``build/pmix``. It inherits the default build settings and keeps its CMake cache separate from the default build.
+
 .. code-block:: sh
 
-   cmake -S . -B build -DMIAOW_USE_PMIX=ON
-   cmake --build build --target miaow_distributed_runtime miaow_distributed_model_coupling
-   ctest --test-dir build -L distributed --no-tests=error --output-on-failure
+   cmake --preset pmix
+   cmake --build --preset pmix
+   ctest --preset pmix -L distributed
 
 CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job explicitly selects ranks 1 and 2. The next two jobs use automatic placement and run on ranks 0 and 1, then 2 and 0.
 
@@ -296,6 +298,43 @@ Examples exercise invalid inputs, deadlines, failed tasks, and recovery.
 Tests using dedicated drivers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Distributed execution and installation
+""""""""""""""""""""""""""""""""""""""
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 28 38
+   :class: regression-tests
+
+   * - CTest name
+     - Code executed
+     - Expected result
+   * - `miaow_distributed_runtime`_
+     - `distributed_runtime.cpp`_
+
+       Starts two processes through PRRTE and waits for shutdown on rank 1.
+     - Both runtimes report two processes and their PMIx ranks. Only rank 0 identifies itself as coordinator.
+   * - `miaow_distributed_model_coupling_2`_
+     - `distributed_model_coupling.cpp`_
+
+       Couples two heat models with automatic placement and transfers a null output in the reverse direction.
+     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Rank 0 receives the null value.
+   * - `miaow_distributed_model_coupling_3`_
+     - `distributed_model_coupling.cpp`_
+
+       Places the models on ranks 1 and 2, then submits two jobs without specifying ranks.
+     - The next two jobs use ranks 0 and 1, then 2 and 0. Each job matches the single-process temperatures and model times.
+   * - `miaow_installed_package`_
+     - `installed_package/main.cpp`_
+
+       Builds a separate application against the installed package and calls ``get_current_time`` on the installed BMI worker before initialization.
+     - The task fails with the BMI error that the model is not initialized.
+   * - `miaow_example_06_fuse_bmi`_
+     - `06_fuse_bmi/main.cpp`_
+
+       Runs the optional FUSE example with one generated parameter set and one worker slot.
+     - The Fortran BMI subprocess completes the model run successfully.
+
 Workflow checker
 """"""""""""""""
 
@@ -358,6 +397,11 @@ The initialization and finalization failure cases use a custom exception in the 
 
        Submits an unsupported operation, then a valid run, on each of five BMI execution paths.
      - Five execution paths each reject an unknown operation and then complete a valid run after 40 updates
+   * - `miaow_bmi_values`_
+     - `bmi_task_dispatch.hpp`_
+
+       Transfers a 25-element temperature field across five BMI execution paths and writes integer values to both Fortran models.
+     - Field values match each model’s precision. Both integer reads return 42. Three invalid writes fail, their dependent reads never dispatch, and all five models finalize.
    * - `miaow_bmi_cached_sequence`_
      - `bmi_task_dispatch.hpp`_
 
@@ -420,6 +464,8 @@ Simulation unit lifecycle driver
 
 These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cases, a second unit queues a sum that adds 10 to the target unit's final counter value of 2. The controller requests removal twice, then tries to add another increment to the target and the same sum to the second unit. The job rejects both submissions. The second unit keeps its ID and counter state.
 
+In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch, and the controller submits recovery work. Each task is reported once and no unit fails.
+
 .. list-table::
    :header-rows: 1
    :widths: 34 28 38
@@ -468,6 +514,26 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cas
 
        Injects executor-construction failure, replaces the unit, and continues work.
      - With two worker slots, the first batch callback reports two failed tasks, one successful task, and one unit failure; the second reports three successful tasks and no unit failures.
+   * - `miaow_simulation_unit_task_dependencies`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Runs the dependency graph with one slot and asynchronous callbacks.
+     - Task 2 increments the counter before task 3. The first sum of two outputs is 12 and the recovery sum is 16.
+   * - `miaow_simulation_unit_task_dependencies_concurrent`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Runs the dependency graph with two slots and asynchronous callbacks.
+     - Task 3 finishes before task 2. The first sum of two outputs is 13 and the recovery sum is 17.
+   * - `miaow_simulation_unit_task_dependencies_batch_synchronous`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Runs the dependency graph with one slot and batch-synchronous callbacks.
+     - Task 2 increments the counter before task 3. The first sum of two outputs is 12 and the recovery sum is 16.
+   * - `miaow_simulation_unit_task_dependencies_batch_synchronous_concurrent`_
+     - `simulation_unit_lifecycle.hpp`_
+
+       Runs the dependency graph with two slots and batch-synchronous callbacks.
+     - Task 3 finishes before task 2. The first sum of two outputs is 13 and the recovery sum is 17.
    * - `miaow_simulation_unit_release_after`_
      - `simulation_unit_lifecycle.hpp`_
 
@@ -500,6 +566,20 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cas
      - The child starts cleanup but is terminated by SIGKILL before finishing it. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
 
 
+.. _miaow_distributed_runtime: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/CMakeLists.txt
+.. _distributed_runtime.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/distributed_runtime.cpp
+.. _miaow_installed_package: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/installed_package/CMakeLists.txt
+.. _installed_package/main.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/installed_package/main.cpp
+.. _miaow_example_06_fuse_bmi: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/06_fuse_bmi/CMakeLists.txt
+.. _06_fuse_bmi/main.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/06_fuse_bmi/main.cpp
+.. _miaow_bmi_values: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/bmi_values.json
+.. _miaow_simulation_unit_task_dependencies: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies.json
+.. _miaow_simulation_unit_task_dependencies_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies_concurrent.json
+.. _miaow_simulation_unit_task_dependencies_batch_synchronous: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies_batch_synchronous.json
+.. _miaow_simulation_unit_task_dependencies_batch_synchronous_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies_batch_synchronous_concurrent.json
+.. _miaow_distributed_model_coupling_2: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
+.. _distributed_model_coupling.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/distributed_model_coupling.cpp
+.. _miaow_distributed_model_coupling_3: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
 .. _miaow_example_00_hello: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/CMakeLists.txt
 .. _00_hello/hello.hpp: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/hello.hpp
 .. _miaow_example_01_heat: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/01_heat/CMakeLists.txt
