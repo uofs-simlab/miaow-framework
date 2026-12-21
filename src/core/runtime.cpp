@@ -99,18 +99,24 @@ static void initialize_caf_once() {
 Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry)
     : Runtime(task_executor_registry, RuntimeOptions{}) {}
 
-// Each process owns a CAF actor system. Only rank zero creates an orchestrator.
+// Each process owns a CAF actor system. Only the coordinator creates an orchestrator.
 Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOptions options)
+    : Runtime(task_executor_registry, std::move(options), /*parent_port=*/0,
+              /*launch_id=*/0, /*executor=*/0) {}
+
+Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOptions options,
+                 std::uint16_t parent_port, std::uint64_t launch_id,
+                 TaskExecutorId executor)
     : task_executor_registry_(
           std::make_shared<const TaskExecutorRegistry>(task_executor_registry)),
-      runtime_options_(std::move(options)) {
+      runtime_options_(std::move(options)), launch_id_(launch_id) {
     // initialize CAF global meta objects exactly once in a thread-safe way
     initialize_caf_once();
     session_ = std::make_unique<core::PmixSession>();
-    start_actor_system();
+    start_actor_system(parent_port, executor);
 }
 
-void Runtime::start_actor_system() try {
+void Runtime::start_actor_system(std::uint16_t parent_port, TaskExecutorId executor) try {
     // Require registered task executors before starting the runtime
     if (task_executor_registry_->empty()) {
         throw std::invalid_argument("Runtime requires at least one TaskExecutor");
@@ -137,35 +143,32 @@ void Runtime::start_actor_system() try {
                                   *runtime_options_.caf_scheduler_policy_);
     }
     const bool needs_subprocess_listener =
-        task_executor_registry_->has_subprocess_executor();
-    if (needs_subprocess_listener || process_count() > 1) {
+        !launch_id_ && task_executor_registry_->has_subprocess_executor();
+    if (launch_id_ || needs_subprocess_listener || process_count() > 1) {
         actor_system_config_->load<caf::io::middleman>();
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
 
-    // Children connect back to this one Runtime-local actor through the middleman
-    std::uint16_t subprocess_registration_port = 0;
+    // The manager outlives the jobs counted by await_all_actors_done().
+    process_manager_actor_ = actor_system_->spawn<caf::hidden>(
+        caf::actor_from_state<core::ProcessManager>, session_.get(),
+        task_executor_registry_, runtime_options_.subprocess_shutdown_grace_period_,
+        launch_id_);
     if (needs_subprocess_listener) {
-        subprocess_registration_actor_ = actor_system_->spawn<caf::hidden>(
-            caf::actor_from_state<core::SubprocessRegistration>);
-        const caf::expected<std::uint16_t> port =
-            actor_system_->middleman().publish(subprocess_registration_actor_, 0,
+        session_->watch_children(process_manager_actor_);
+        const auto port =
+            actor_system_->middleman().publish(process_manager_actor_, 0,
                                                core::subprocess_registration_host);
         if (!port) {
-            throw std::runtime_error("failed to publish subprocess registration actor: " +
+            throw std::runtime_error("failed to publish process manager: " +
                                      caf::to_string(port.error()));
         }
-        subprocess_registration_port = *port;
+        // Queue the listener port before registration or any job can request a unit.
+        caf::anon_mail(caf::put_atom_v, *port).send(process_manager_actor_);
     }
 
-    // The manager outlives the jobs counted by await_all_actors_done().
-    process_manager_actor_ =
-        actor_system_->spawn<caf::hidden>(caf::actor_from_state<core::ProcessManager>,
-                                          session_.get(), task_executor_registry_,
-                                          runtime_options_, subprocess_registration_actor_,
-                                          subprocess_registration_port);
-    if (process_count() > 1) {
-        connect();
+    if (process_count() > 1 || launch_id_) {
+        connect(parent_port, executor);
         if (!is_coordinator()) {
             return;
         }
@@ -184,7 +187,7 @@ void Runtime::start_actor_system() try {
         caf::anon_send_exit(process_manager_actor_, caf::exit_reason::user_shutdown);
         self->wait_for(process_manager_actor_);
     }
-    caf::anon_send_exit(subprocess_registration_actor_, caf::exit_reason::user_shutdown);
+    session_->stop_watching();
     // Peers may be waiting in the PMIx collective even before CAF registration.
     if (process_count() > 1) {
         core::PmixSession::abort(exception.what());
@@ -226,7 +229,7 @@ Runtime::~Runtime() {
         caf::scoped_actor self{*actor_system_};
         self->wait_for(process_manager_actor_);
     }
-    caf::anon_send_exit(subprocess_registration_actor_, caf::exit_reason::user_shutdown);
+    session_->stop_watching();
     process_manager_actor_ = {};
     actor_system_.reset();
     if (!run_directory_.empty()) {
@@ -242,6 +245,10 @@ ProcessRank Runtime::rank() const {
 
 std::size_t Runtime::process_count() const {
     return session_->process_count_;
+}
+
+bool Runtime::is_coordinator() const {
+    return !launch_id_ && rank() == 0;
 }
 
 int Runtime::wait_for_shutdown() const {
@@ -318,6 +325,10 @@ TaskId Job::add_task(Task task) {
         if (task_data_released_[producer]) {
             throw std::invalid_argument("task output reference names released data");
         }
+    }
+    // Resolve relative paths here so placement cannot change the artifact destination.
+    if (!task.task_output_dir_.empty()) {
+        task.task_output_dir_ = std::filesystem::absolute(task.task_output_dir_).string();
     }
     tasks_.push_back(std::move(task));
     task_records_.emplace_back();

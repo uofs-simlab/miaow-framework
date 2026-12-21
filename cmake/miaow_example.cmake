@@ -34,11 +34,11 @@ function(miaow_resolve_model_root out_var)
 endfunction()
 
 # miaow_add_example_test(TEST_NAME <name> EXECUTABLE_TARGET <target>
-#     [REGRESSION <workflow>] [CASE_FILE <json>] [EXTERNAL_MODEL])
+#     [REGRESSION <workflow>] [CASE_FILE <json>] [EXTERNAL_MODEL] [SUBPROCESS])
 #
 # Check shared workloads in process, or run an optional standalone example
 function(miaow_add_example_test)
-    set(options EXTERNAL_MODEL)
+    set(options EXTERNAL_MODEL SUBPROCESS)
     set(one_value_args
         TEST_NAME
         EXECUTABLE_TARGET
@@ -49,6 +49,15 @@ function(miaow_add_example_test)
         "${options}" "${one_value_args}" "" ${ARGN})
 
     set(test_labels example)
+    set(test_launcher "")
+    if(MIAOW_TEST_SUBPROCESS)
+        if(NOT MIAOW_USE_PMIX OR NOT PRTERUN_EXECUTABLE)
+            return()
+        endif()
+        # PRRTE starts the coordinator. The workload launches its own children.
+        set(test_launcher "${PRTERUN_EXECUTABLE}" --map-by :OVERSUBSCRIBE -n 1)
+        list(APPEND test_labels subprocess)
+    endif()
     if(MIAOW_TEST_REGRESSION)
         # Preserve each example's model linkage and plugin configuration in its checker
         set(check_target "${MIAOW_TEST_EXECUTABLE_TARGET}_checks")
@@ -74,6 +83,7 @@ function(miaow_add_example_test)
         endif()
         add_test(NAME ${MIAOW_TEST_TEST_NAME}
             COMMAND ${CMAKE_COMMAND}
+                "-DTEST_LAUNCHER=${test_launcher}"
                 "-DTEST_EXECUTABLE=$<TARGET_FILE:${check_target}>"
                 "-DWORKFLOW=${MIAOW_TEST_REGRESSION}"
                 "-DCASE_FILE=${MIAOW_TEST_CASE_FILE}"

@@ -7,7 +7,7 @@ config:
       bottom: 12
 ---
 flowchart TB
-    subgraph Parent["Parent process"]
+    subgraph Parent["Rank 0 (coordinator)"]
         R["Runtime"]
         subgraph O["orchestrator_actor"]
             OS["Orchestrator"]
@@ -28,17 +28,12 @@ flowchart TB
         GC["WorkflowController"]
         C["JobController"]
         E["TaskExecutor"]
-        subgraph M["process_manager_actor"]
-            MS["ProcessManager"]
-        end
-        P["SubprocessState"]
-        subgraph Reg["subprocess_registration_actor"]
-            RS["SubprocessRegistration"]
+        subgraph P["process_manager_actor"]
+            PS["ProcessManager"]
         end
 
         R -->|spawns| O
-        R -->|spawns| M
-        R -->|spawns and publishes| Reg
+        R -->|spawns| P
         O -->|spawns| F
         O -->|spawns| G
         O -->|spawns per job| J
@@ -47,28 +42,43 @@ flowchart TB
         F -. submits child workflow .-> G
         G -. submits child job .-> J
         J -->|owns| C
-        J -. requests unit .-> M
-        M -->|spawns| U
-        J -. sends tasks .-> U
+        J -. requests units .-> P
+        P -->|spawns| U
         U -->|owns| E
-        U -->|owns| P
     end
 
-    subgraph Child["Persistent subprocess"]
-        direction LR
-        subgraph W["subprocess_worker_actor"]
-            WS["SubprocessWorker"]
+    subgraph Peer["Rank 1"]
+        RR["Runtime"]
+        subgraph RP["process_manager_actor"]
+            RS["ProcessManager"]
         end
-        H["task_handler_<br/>Task → TaskResult callable"]
+        RR -->|spawns| RP
+    end
+
+    subgraph Child["Subprocess"]
+        direction LR
+        CR["Runtime"]
+        subgraph CP["process_manager_actor"]
+            CS["ProcessManager"]
+        end
+        CR -->|spawns| CP
+        subgraph W["simulation_unit_actor"]
+            WS["SimulationUnit"]
+        end
+        CP -->|spawns| W
+        H["TaskExecutor"]
         W -->|owns| H
     end
 
-    P -->|"launches and supervises<br/>only for SubprocessTaskExecutor"| Child
+    P -. delegates unit creation .-> RP
+    RP --->|launches via PMIx| Child
+    J -. sends tasks .-> U
+    J -. sends tasks .-> W
 
     classDef actor fill:#edf2f6,stroke:#4a657d,stroke-width:2px,rx:12px,ry:12px
     classDef object fill:#ffffff,stroke:#4a657d,stroke-width:1px
-    class O,F,G,J,U,M,Reg,W actor
-    class R,OS,FS,GS,JS,US,FC,GC,C,E,P,MS,RS,WS,H object
-    style Reg font-size:14px
+    class O,F,G,J,U,P,RP,CP,W actor
+    class R,OS,FS,GS,JS,US,FC,GC,C,E,PS,RR,RS,CR,CS,WS,H object
     style Parent fill:transparent,stroke:#cbd5e1
+    style Peer fill:transparent,stroke:#cbd5e1
     style Child fill:transparent,stroke:#cbd5e1

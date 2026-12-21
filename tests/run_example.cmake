@@ -4,7 +4,7 @@
 file(REMOVE_RECURSE "${OUTPUT_ROOT}")
 # The checker reuses CLI validation and case inputs and verifies expected failures
 execute_process(
-    COMMAND "${TEST_EXECUTABLE}" "--run_test=${WORKFLOW}"
+    COMMAND ${TEST_LAUNCHER} "${TEST_EXECUTABLE}" "--run_test=${WORKFLOW}"
         -- "${OUTPUT_ROOT}" "${CASE_FILE}"
     RESULT_VARIABLE status
     OUTPUT_VARIABLE checks

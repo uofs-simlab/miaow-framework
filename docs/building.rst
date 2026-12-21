@@ -42,7 +42,7 @@ Standalone single-configuration builds default to ``Release``. Select another bu
 
 ``CITATION.cff`` is the single source for the software version. Use ``version: "0.3.0-dev"`` during development and ``version: "0.3.0"`` for a release; CMake extracts ``0.3.0`` and automatically reconfigures when the citation file changes.
 
-With ``BUILD_TESTING=ON`` (the default), CMake builds a Boost.Test checker for each regression workload, the lifecycle and BMI dispatch test drivers, and the seven examples required by the standard regression suite: ``00_hello``, ``01_heat``, ``03_dynamic_bmi``, ``04_workflow``, ``07_job_controller``, ``09_bmi_operations``, and ``10_model_coupling``. Their tests are registered even with ``BUILD_EXAMPLES=OFF``. See :ref:`build-options` for the components built in each configuration, and :ref:`building-examples` to select additional examples.
+With ``BUILD_TESTING=ON`` (the default), CMake builds a Boost.Test checker for each enabled regression workload, the lifecycle and BMI dispatch test drivers, and the seven examples required by the standard regression suite: ``00_hello``, ``01_heat``, ``03_dynamic_bmi``, ``04_workflow``, ``07_job_controller``, ``09_bmi_operations``, and ``10_model_coupling``. Their tests are registered even with ``BUILD_EXAMPLES=OFF``. Tests that launch subprocesses, including the dynamic BMI example and subprocess shutdown tests, require ``MIAOW_USE_PMIX=ON`` and ``prterun``. See :ref:`build-options` for the components built in each configuration, and :ref:`building-examples` to select additional examples.
 
 Run the tests enabled in the current build with the following command:
 
@@ -59,17 +59,17 @@ A single test can be selected by name with the following command:
 PMIx and PRRTE
 --------------
 
-To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the startup and model coupling tests when it finds ``prterun``.
+To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the distributed and subprocess tests when it finds ``prterun``.
 
 .. code-block:: sh
 
    cmake -S . -B build -DMIAOW_USE_PMIX=ON
-   cmake --build build --target miaow_distributed_runtime miaow_distributed_model_coupling
-   ctest --test-dir build -L distributed --no-tests=error --output-on-failure
+   cmake --build build
+   ctest --test-dir build -L 'distributed|subprocess' --no-tests=error --output-on-failure
 
-CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job explicitly selects ranks 1 and 2. The next two jobs use automatic placement and run on ranks 0 and 1, then 2 and 0.
+CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job launches isolated units on ranks 1 and 2 before any other job connects them. The tests repeat the coupling directly on those ranks and check that automatic placement uses ranks 0 and 1, then 2 and 0. Separate transfers check that a null output reaches the consumer across ranks, between children on one rank, and between isolated and in-process units.
 
-Launch a distributed application with ``prterun -n 2 ./simulation`` or, on a cluster with the Slurm PMIx plugin, ``srun --mpi=pmix -n 2 ./simulation``. For Slurm, use a compatible site installation of PMIx. PRRTE is only required for launches through ``prterun``.
+Launch a distributed application with ``prterun -n 2 ./simulation`` or, on a cluster with the Slurm PMIx plugin, ``srun --mpi=pmix -n 2 ./simulation``. For Slurm, use a compatible site installation of PMIx. Reserve slots for the shared processes and each simultaneously live isolated child. The launcher must support dynamic PMIx jobs, termination requests, and completion notifications for isolated execution.
 
 .. _building-examples:
 
@@ -497,7 +497,7 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cas
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
        Times out a child task whose destructor cleanup exceeds the configured grace period.
-     - The child starts cleanup but is terminated by SIGKILL before finishing it. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
+     - The child starts cleanup but is terminated through PMIx before finishing it. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
 
 
 .. _miaow_example_00_hello: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/CMakeLists.txt
@@ -669,7 +669,7 @@ The following top-level CMake options are available when building MIAOW:
      - Semicolon-separated list of examples selected by ``BUILD_EXAMPLES``; testing includes its required examples independently
    * - ``-DMIAOW_USE_PMIX``
      - ``OFF``
-     - Enable process discovery and CAF registration for jobs launched with PMIx
+     - Enable distributed execution and subprocess launches through PMIx
    * - ``-DMIAOW_BOOST_PROVIDER``
      - ``auto``
      - Boost.Test provider: ``system``, ``fetch``, or ``auto``; used only for the job record checker
