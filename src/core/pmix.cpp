@@ -107,12 +107,8 @@ void PmixSession::watch_children(const caf::actor& manager) {
     if (hostname_.empty()) {
         return;
     }
-    // A bare hostname caps the node at one slot. An allocation-wide upper
-    // bound leaves PRRTE's per-node limit from the scheduler in effect.
-    pmix_proc_t process{};
-    PMIX_LOAD_PROCID(&process, namespace_.c_str(), PMIX_RANK_WILDCARD);
-    const std::uint32_t slots = get_value(process, PMIX_UNIV_SIZE)->data.uint32;
-    child_host_ = hostname_ + ":" + std::to_string(slots);
+    // Let PRRTE use the slots still available on the parent's node.
+    child_host_ = hostname_ + ":*";
     manager_ = manager;
     pmix_info_t info{};
     PMIX_INFO_LOAD(&info, PMIX_EVENT_RETURN_OBJECT, &manager_, PMIX_POINTER);
