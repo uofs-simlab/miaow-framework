@@ -1,7 +1,7 @@
 Examples
 ========
 
-Examples demonstrate MIAOW features and model integrations. The default examples are included when testing is enabled; additional examples are opt-in. Select and build them through the repository build as described in :ref:`building-examples`, then run them from their own ``examples/<example_name>`` directories:
+Examples demonstrate MIAOW features and model integrations. The default examples are included when testing is enabled; additional examples are opt-in. Select and build them through the repository build as described in :ref:`building-examples`, then run them from their own ``examples/<example_name>`` directories. Examples 03 and 06 launch subprocesses and require a build with ``-DMIAOW_USE_PMIX=ON`` and a launcher that supports dynamic jobs, such as PRRTE.
 
 .. code-block:: sh
 
@@ -10,7 +10,7 @@ Examples demonstrate MIAOW features and model integrations. The default examples
    cd ../01_heat
    ./miaow_heat
    cd ../03_dynamic_bmi
-   ./miaow_dynamic_bmi --output_root ./output --max_workers 2
+   prterun -n 1 ./miaow_dynamic_bmi --output_root ./output --max_workers 2
    cd ../04_workflow
    ./miaow_workflow
    cd ../07_job_controller
@@ -93,11 +93,12 @@ To run up to six model evaluations concurrently, use these commands from the rep
 
    cmake -S . -B build \
        -DBUILD_EXAMPLES=ON \
+       -DMIAOW_USE_PMIX=ON \
        -DMIAOW_EXAMPLES=06_fuse_bmi \
        -DMIAOW_FUSE_FETCH_DATA=ON
    cmake --build build --target miaow_fuse_bmi
    cd examples/06_fuse_bmi
-   ./miaow_fuse_bmi --max_workers 6 --task_request_timeout 900 --job_request_timeout 14400
+   prterun -n 1 ./miaow_fuse_bmi --max_workers 6 --task_request_timeout 900 --job_request_timeout 14400
 
 The following example-specific flags control the FUSE model and data paths:
 

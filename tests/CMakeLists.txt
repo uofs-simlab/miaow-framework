@@ -74,6 +74,7 @@ foreach(scenario within_grace grace_expired)
         TEST_NAME miaow_subprocess_shutdown_${scenario}
         EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
         REGRESSION subprocess_shutdown
+        SUBPROCESS
         CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/subprocess_shutdown_${scenario}.json"
     )
 endforeach()

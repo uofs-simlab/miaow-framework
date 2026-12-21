@@ -22,39 +22,28 @@ config:
 sequenceDiagram
     box transparent Parent process
         participant J as job_actor
-        participant U as simulation_unit_actor
-        participant Reg as subprocess_registration_actor
+        participant U as process_manager_actor
     end
+    participant R as PMIx runtime
     box transparent Persistent subprocess
         participant P as Child process
     end
 
     J-)U: shutdown_atom
-    U->>U: Release TaskExecutor<br/>SubprocessState::shutdown()
-    U-)Reg: release_subprocess_launch_id_atom<br/>launch ID
-    alt Registered worker and positive grace period
-        U->>P: CAF worker exit request
-        Note over P: Finish active handler,<br/>return from run_subprocess_worker(),<br/>and destroy child-owned resources
-    else No registered worker or no grace period
-        U->>P: SIGKILL (process)
-    end
-    U-)U: poll_subprocess_exit_atom
-    loop Until child is reaped
-        U->>U: waitpid(pid, WNOHANG)
-        opt Child still running
-            opt Shutdown grace deadline expires
-                U->>P: SIGKILL (process)
-            end
-            U-)U: poll_subprocess_exit_atom<br/>(delayed)
+    alt Unit ready and positive grace period
+        U->>P: Request unit shutdown
+        Note over P: Finish active call, release executor,<br/>and close the child runtime
+        opt Shutdown grace deadline expires
+            U->>R: PMIX_JOB_CTRL_KILL
+            R->>P: Terminate
         end
+    else Unit still starting or no grace period
+        U->>R: PMIX_JOB_CTRL_KILL
+        R->>P: Terminate
     end
     destroy P
-    P-->>U: Child exit status<br/>collected by waitpid()
+    P-->>R: Process exits
+    R-->>U: PMIX_EVENT_JOB_END
     U->>U: Release child resources
-    opt Execution request awaiting a response
-        U-->>U: Reply to execute_task_atom<br/>with TaskResult or CAF error
-    end
-    U->>U: quit()
-    destroy U
-    U-->>J: CAF termination<br/>notification
+    U-)J: Unit exited
     J->>J: unit_terminated()

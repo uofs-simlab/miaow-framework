@@ -89,7 +89,7 @@ jobs:
 
       - name: Install PMIx and PRRTE
         if: matrix.distributed
-        run: |
+        run: &install-pmix |
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew install pmix prrte
           echo "$(brew --prefix prrte)/bin" >> "$GITHUB_PATH"
@@ -121,7 +121,6 @@ jobs:
       - name: Build
         run: >
           cmake --build "$MIAOW_BUILD_DIR" --parallel ${{ matrix.instrumented && '2' || '' }}
-          ${{ matrix.distributed && '--target miaow_distributed_runtime miaow_distributed_model_coupling' || '' }}
 
       - name: Test
         env:
@@ -132,7 +131,7 @@ jobs:
             export ASAN_OPTIONS="detect_leaks=1:log_path=$RUNNER_TEMP/miaow-sanitizers/asan"
           fi
           ctest --test-dir "$MIAOW_BUILD_DIR" \
-            --label-regex ${{ matrix.distributed && 'distributed' || 'regression' }} \
+            --label-regex "${{ matrix.distributed && 'distributed|subprocess' || 'regression' }}" \
             --no-tests=error \
             --output-on-failure \
             --build-config Release
@@ -193,7 +192,7 @@ jobs:
 
   library-installation:
     name: Library installation
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     env:
       MIAOW_CONAN_TOOLCHAIN: >-
         ${{ github.workspace }}/build-install/conan/conan_toolchain.cmake
@@ -235,11 +234,15 @@ jobs:
           --build=missing
           -s build_type=Release
 
+      - name: Install PMIx and PRRTE
+        run: *install-pmix
+
       - name: Configure installation build
         run: >
           cmake -S . -B build-install
           -DCMAKE_BUILD_TYPE=Release
           -DBUILD_TESTING=OFF
+          -DMIAOW_USE_PMIX=ON
           -DBUILD_EXAMPLES=OFF
           -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/miaow-install"
           -DCMAKE_TOOLCHAIN_FILE="$MIAOW_CONAN_TOOLCHAIN"

@@ -29,6 +29,7 @@ set_target_properties(miaow_dynamic_bmi PROPERTIES
 if(BUILD_TESTING)
     miaow_add_example_test(
         TEST_NAME miaow_example_03_dynamic_bmi
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_dynamic_bmi
         REGRESSION dynamic_bmi
         EXTERNAL_MODEL
@@ -36,6 +37,7 @@ if(BUILD_TESTING)
     # Zero tolerance still reaches time 10 exactly after forty 0.25-second updates
     miaow_add_example_test(
         TEST_NAME miaow_example_03_dynamic_bmi_zero_tolerance
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_dynamic_bmi
         REGRESSION dynamic_bmi
         CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/dynamic_zero_tolerance.json"
@@ -43,6 +45,7 @@ if(BUILD_TESTING)
     )
     miaow_add_example_test(
         TEST_NAME miaow_example_03_dynamic_bmi_zero_duration
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_dynamic_bmi
         REGRESSION dynamic_bmi_zero_duration
         CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/dynamic_zero_duration.json"
@@ -54,6 +57,7 @@ if(BUILD_TESTING)
                      negative_tolerance tolerance_boundary overshoot)
         miaow_add_example_test(
             TEST_NAME miaow_example_03_dynamic_bmi_${scenario}
+            SUBPROCESS
             EXECUTABLE_TARGET miaow_dynamic_bmi
             REGRESSION expected_failure
             CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/dynamic_${scenario}.json"
@@ -74,6 +78,7 @@ if(BUILD_TESTING)
     add_dependencies(miaow_bmi_dispatch_driver miaow_subprocess)
     miaow_add_example_test(
         TEST_NAME miaow_bmi_values
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_bmi_dispatch_driver
         REGRESSION bmi_values
         CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/bmi_values.json"
@@ -103,6 +108,7 @@ if(BUILD_TESTING)
         )
         miaow_add_example_test(
             TEST_NAME miaow_bmi_subprocess_${backend}_lifecycle
+            SUBPROCESS
             EXECUTABLE_TARGET miaow_bmi_dispatch_driver
             REGRESSION bmi_lifecycle
             CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/bmi_subprocess_${backend}_lifecycle.json"
@@ -120,6 +126,7 @@ if(BUILD_TESTING)
     endforeach()
     miaow_add_example_test(
         TEST_NAME miaow_bmi_task_dispatch
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_bmi_dispatch_driver
         REGRESSION expected_failure
         CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/dynamic_unknown_operation.json"
@@ -127,6 +134,7 @@ if(BUILD_TESTING)
     )
     miaow_add_example_test(
         TEST_NAME miaow_bmi_repeated_run_concurrent
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_bmi_dispatch_driver
         REGRESSION bmi_repeated_run
         CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/dynamic_repeated_run_concurrent.json"

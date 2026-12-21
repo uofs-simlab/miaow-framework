@@ -1,7 +1,7 @@
 BMI integration
 ===============
 
-MIAOW runs models implementing the Basic Model Interface (BMI) either in the parent process or in a unit-owned subprocess. See :doc:`examples` for complete programs and :doc:`api` for configuration fields and function signatures.
+MIAOW runs models implementing the Basic Model Interface (BMI) either on the selected rank or in a subprocess launched by that rank. See :doc:`examples` for complete programs and :doc:`api` for configuration fields and function signatures.
 
 BMI task lifecycle
 ------------------
@@ -87,7 +87,7 @@ Express required operation order with explicit dependencies, or submit each oper
 
 These dependencies require successful predecessors. If an operation fails, its dependent finalizer also fails without dispatch. A controller can submit a separate finalization task after receiving the failure record to attempt cleanup.
 
-The bundled subprocess worker retains one ``DynamicBmiTaskExecutor`` in each unit's child process and supports the same operations and task payloads.
+The bundled subprocess worker retains one ``DynamicBmiTaskExecutor`` in each child process and supports the same operations and task payloads.
 
 The exposed individual operations are ``initialize``, ``update``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries and indexed writes are not exposed as task operations. ``get_current_time`` returns a scalar double in ``TaskResult::output_``, in the model's native time units.
 
@@ -151,7 +151,7 @@ The two ``output_of()`` arguments make the cache task and the input producer pre
 Dynamic BMI plugin
 ------------------
 
-Register ``DynamicBmiTaskExecutor`` for in-process plugin execution, or register the bundled executable for subprocess isolation. The configuration selects a C++ or Fortran plugin and its initialization file:
+Register ``DynamicBmiTaskExecutor`` for in-process plugin execution, or register the bundled executable for :ref:`subprocess-execution`. Subprocesses require a PMIx build and a launcher that supports dynamic jobs. The configuration selects a C++ or Fortran plugin and its initialization file:
 
 .. code-block:: cpp
 
@@ -173,11 +173,11 @@ Register ``DynamicBmiTaskExecutor`` for in-process plugin execution, or register
    // Wait for completion and retrieve the job record
    const miaow::JobRecord record = job_handle.get();
 
-A subprocess-backed unit keeps its child and dynamic executor alive between operations until removal or job completion. Individual operations retain an initialized model and its plugin; complete ``run`` tasks each create and finalize a fresh model.
+The child process hosts the unit and its dynamic executor until removal or job completion. Individual operations retain an initialized model and its plugin; complete ``run`` tasks each create and finalize a fresh model.
 
 Schedule ``finalize`` before normal unit removal or job completion to receive the model's cleanup result. On unit removal, job completion, task or job timeout, and Runtime destruction, subprocess shutdown requests orderly worker exit. After the active call returns, the bundled worker releases its executor, which attempts finalization if a model remains.
 
-``RuntimeOptions::subprocess_shutdown_grace_period_`` allows 5 seconds by default for the active call, finalization, and process exit; expiry forcibly terminates the child. Finalization is best effort and cannot run after forced termination or a process crash. Unexpected child termination also loses the retained model; MIAOW reports a unit failure rather than recreating its state.
+``RuntimeOptions::subprocess_shutdown_grace_period_`` allows 5 seconds by default for the active call, finalization, and process exit. On expiry, the process manager asks the launcher to terminate the child. Finalization is best effort and cannot run after forced termination or a process crash. Unexpected child termination also loses the retained model; MIAOW reports a unit failure rather than recreating its state.
 
 Custom executables can implement the same :ref:`task contract <custom-subprocess-executables>`.
 

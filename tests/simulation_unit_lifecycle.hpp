@@ -19,7 +19,7 @@
 #include <string>
 #include <utility>
 
-#include <sys/wait.h>
+#include <signal.h>
 
 #include "miaow.hpp"
 #include "task_output_observer.hpp"
@@ -391,11 +391,9 @@ class SubprocessShutdownController final : public miaow::JobController {
         if (!failed_units.empty()) {
             rejected_closed_unit_ = rejects_new_task(job, {target_, "increment"});
 
-            // Only the owning parent can verify that the child was already reaped
-            int wait_status = 0;
+            // PRRTE owns the local child. Signal zero checks whether its PID still exists.
             child_reaped_before_callback_ =
-                child_pid_ > 0 && ::waitpid(child_pid_, &wait_status, WNOHANG) == -1 &&
-                errno == ECHILD;
+                child_pid_ > 0 && ::kill(child_pid_, 0) == -1 && errno == ESRCH;
         }
     }
 

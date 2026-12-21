@@ -13,7 +13,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -548,10 +547,9 @@ BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {
     for (std::size_t id : {1, 2}) {
         BOOST_TEST((result(id).status_ == miaow::TaskStatus::failed));
         BOOST_TEST(result(id).message_.find("request_timeout") != std::string::npos);
-        const std::string termination =
-            cleanup_finished
-                ? "subprocess exited with code 0"
-                : "subprocess was terminated by signal " + std::to_string(SIGKILL);
+        const std::string termination = cleanup_finished
+                                            ? "subprocess exited with code 0"
+                                            : "subprocess termination requested";
         BOOST_TEST(result(id).message_.find(termination) != std::string::npos);
         BOOST_TEST(unit_id(id) == unit_id(0));
     }
