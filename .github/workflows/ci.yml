@@ -218,6 +218,42 @@ jobs:
             --compare-branch 'HEAD^1' --ignore-staged --ignore-unstaged \
             --format "markdown:$GITHUB_STEP_SUMMARY"
 
+  slurm:
+    name: Two-node Slurm tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: exactlab/vhpc
+          ref: 8babe110709b0e043a5081b53ade905898da1026 # v0.4.0
+          path: vhpc
+          persist-credentials: false
+
+      - name: Start vHPC
+        working-directory: vhpc
+        run: |
+          echo '{}' > packages.yml
+          docker compose up -d --no-build --wait slurm-worker1 slurm-worker2
+
+      - name: Build the distributed tests on the shared volume
+        working-directory: vhpc
+        run: |
+          docker compose exec -T slurm-headnode dnf install -y \
+            boost-devel bzip2 gcc-gfortran git hwloc-devel libevent-devel make perl tar
+          docker compose exec -T slurm-headnode /opt/venv/bin/pip install 'cmake>=3.30,<4'
+          git -C .. archive HEAD | docker compose exec -T -u user slurm-headnode tar -x -C /shared
+          docker compose exec -T -u user -w /shared -e MIAOW_PMIX_VERSION -e MIAOW_PMIX_SHA256 \
+            slurm-headnode bash .github/vhpc/build.sh
+
+      - name: Run the distributed tests under Slurm
+        working-directory: vhpc
+        run: |
+          trap 'docker compose exec -T slurm-headnode cat /shared/slurm.log' EXIT
+          docker compose exec -T -u user -w /shared slurm-headnode \
+            sbatch --wait .github/vhpc/distributed.sbatch
+
   library-installation:
     name: Library installation
     runs-on: ubuntu-24.04
