@@ -151,7 +151,7 @@ Use the running ``Job&`` supplied to the controller. Unit removal can be request
 - ``job.release_task_data(producer)`` releases one completed task's data. New references to its output are rejected. Queued consumers that require the output fail before dispatch. A dispatched consumer may still be fetching the output, so the producing unit keeps it until those consumers finish or fail.
 - ``job.remove_unit(unit_id)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
 
-For a BMI ``cache_sequence`` task, the output is an integer program ID. Releasing the task data discards the stored output. The instructions in ``BmiTaskExecutor::cached_sequences_`` remain available until model finalization or executor destruction.
+BMI tasks share immutable instruction storage within the parent process. For programs marked with ``cache_on_first_use()``, the unit's ``SubprocessState`` assigns an ID when sending the first request to the child. The child executes the instructions and retains them in ``BmiTaskExecutor``. After a successful reply the parent sends only the ID and current inputs on subsequent calls. One unit handles one request at a time, so no registration task or additional dependency is needed. Releasing a task's output leaves the program available. Finalization clears both mappings.
 
 A controller can release the producer's data in the final consumer's completion callback.
 

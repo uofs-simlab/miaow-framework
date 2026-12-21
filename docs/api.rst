@@ -115,7 +115,10 @@ Pass BMI configuration as a ``caf::config_value::dictionary`` argument to ``Job:
 BMI programs
 ~~~~~~~~~~~~
 
-.. doxygentypedef:: miaow::BmiProgram
+.. doxygenclass:: miaow::BmiProgram
+   :members:
+
+.. doxygenfunction:: miaow::cache_on_first_use
 
 .. doxygentypedef:: miaow::BmiInstruction
 
