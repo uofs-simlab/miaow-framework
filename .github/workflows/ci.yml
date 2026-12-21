@@ -6,6 +6,10 @@ on:
       - main
   pull_request:
 
+env:
+  MIAOW_PMIX_VERSION: 7.0.0rc3
+  MIAOW_PMIX_SHA256: 587bb503b9fc0c3bf933071c349a19cf537b946654584f536882c6f7c323af0f
+
 jobs:
   formatting:
     name: C++ formatting
@@ -87,13 +91,35 @@ jobs:
           --build=missing
           -s build_type=Release
 
+      - name: Cache PMIx
+        if: matrix.distributed
+        id: pmix
+        uses: actions/cache@v5
+        with: &pmix-cache
+          path: ~/.local/pmix
+          key: pmix-ubuntu-24.04-${{ runner.arch }}-${{ env.MIAOW_PMIX_SHA256 }}
+
       - name: Install PMIx and PRRTE
         if: matrix.distributed
         run: &install-pmix |
+          sudo apt-get install -y libevent-dev libhwloc-dev
+          if [[ "${{ steps.pmix.outputs.cache-hit }}" != "true" ]]; then
+            cd "$RUNNER_TEMP"
+            archive="pmix-$MIAOW_PMIX_VERSION.tar.bz2"
+            curl -fsSLO "https://github.com/openpmix/openpmix/releases/download/v$MIAOW_PMIX_VERSION/$archive"
+            echo "$MIAOW_PMIX_SHA256  $archive" | sha256sum --check
+            tar -xjf "$archive"
+            cd "pmix-$MIAOW_PMIX_VERSION"
+            # Allow the client to connect to the PMIx 6 server in Homebrew's PRRTE.
+            ./configure --prefix="$HOME/.local/pmix" \
+              --enable-legacy-servers --disable-static --disable-dlopen
+            make -j"$(nproc)" install
+          fi
+          echo "PKG_CONFIG_PATH=$HOME/.local/pmix/lib/pkgconfig" >> "$GITHUB_ENV"
+
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          brew install pmix prrte
+          brew install prrte
           echo "$(brew --prefix prrte)/bin" >> "$GITHUB_PATH"
-          echo "PKG_CONFIG_PATH=$(brew --prefix pmix)/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Configure
         shell: bash
@@ -235,6 +261,11 @@ jobs:
           --output-folder=build-install/conan
           --build=missing
           -s build_type=Release
+
+      - name: Cache PMIx
+        id: pmix
+        uses: actions/cache@v5
+        with: *pmix-cache
 
       - name: Install PMIx and PRRTE
         run: *install-pmix
