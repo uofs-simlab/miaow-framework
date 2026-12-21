@@ -602,6 +602,9 @@ struct RuntimeOptions {
     /// An empty value disables records and uses temporary subprocess log directories.
     std::string output_root_;
 
+    /// Time from PMIx accepting a spawn request until the child's executor is ready.
+    std::chrono::milliseconds subprocess_startup_timeout_{std::chrono::seconds(5)};
+
     /// Time allowed for subprocess shutdown before forced termination; non-positive
     /// values force immediate termination. Includes the active call and child cleanup.
     std::chrono::milliseconds subprocess_shutdown_grace_period_;

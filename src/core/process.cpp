@@ -36,9 +36,6 @@ namespace {
 // Prefix for temporary subprocess control directories
 constexpr const char* subprocess_temp_dir_prefix = "miaow_subprocess";
 
-// Allow up to 5 seconds for the subprocess to start up before timing out
-constexpr std::chrono::seconds subprocess_startup_timeout{5};
-
 // Process-wide counter for temporary control directories
 std::atomic<unsigned long long> next_control_dir_id{0};
 
@@ -540,8 +537,8 @@ caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
                          child.paths_->stdout_path_.string(), "--stderr",
                          child.paths_->stderr_path_.string()},
                         launch_id);
-        child.timer_ = self_->run_delayed(subprocess_startup_timeout, [this, launch_id] {
-            stop(launch_id, "subprocess did not register before its startup deadline");
+        child.timer_ = self_->run_delayed(startup_timeout_, [this, launch_id] {
+            stop(launch_id, "subprocess startup timed out before the executor was ready");
         });
     } catch (const std::exception& exception) {
         std::string reason =

@@ -152,8 +152,8 @@ void Runtime::start_actor_system(std::uint16_t parent_port, TaskExecutorId execu
     // The manager outlives the jobs counted by await_all_actors_done().
     process_manager_actor_ = actor_system_->spawn<caf::hidden>(
         caf::actor_from_state<core::ProcessManager>, session_.get(),
-        task_executor_registry_, runtime_options_.subprocess_shutdown_grace_period_,
-        launch_id_);
+        task_executor_registry_, runtime_options_.subprocess_startup_timeout_,
+        runtime_options_.subprocess_shutdown_grace_period_, launch_id_);
     if (needs_subprocess_listener) {
         session_->watch_children(process_manager_actor_);
         const auto port =

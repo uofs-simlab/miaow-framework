@@ -277,7 +277,7 @@ Registration and reuse
 
 The launching manager passes its loopback port and a unique launch ID to the subprocess. The subprocess's manager registers with the launching manager using the launch ID and executor ID. The launching manager obtains the sender's CAF handle through ``current_sender()`` and requests a simulation unit from that actor. The coordinator's manager reports automatic rank assignments to the job before launch. Once the executor is ready, the launching manager returns the unit's CAF handle to the job. The job reuses the handle for subsequent tasks and identifies the unit by its job and unit IDs when requesting shutdown, even during startup.
 
-The five-second startup deadline starts when ``PMIx_Spawn_nb`` accepts the request and covers process launch, registration, and executor construction. PMIx reports early process exit to the launching manager.
+``RuntimeOptions::subprocess_startup_timeout_`` defaults to 5 seconds. The deadline starts when ``PMIx_Spawn_nb`` accepts the request and covers process launch, registration, and executor construction. If the deadline expires, the launching manager requests termination and waits for PMIx to report the child's exit before releasing the worker slot.
 
 .. mermaid:: diagrams/subprocess_registration.mmd
    :alt: Subprocess launch, simulation-unit registration, and first task response

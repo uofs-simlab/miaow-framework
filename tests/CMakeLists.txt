@@ -32,6 +32,7 @@ target_compile_features(miaow_simulation_unit_lifecycle_driver PRIVATE cxx_std_2
 target_link_libraries(miaow_simulation_unit_lifecycle_driver PRIVATE
     miaow nlohmann_json::nlohmann_json)
 target_compile_definitions(miaow_simulation_unit_lifecycle_driver PRIVATE
+    MIAOW_DELAYED_SUBPROCESS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/delayed_subprocess.sh"
     MIAOW_SUBPROCESS_SHUTDOWN_WORKER_PATH="$<TARGET_FILE:miaow_subprocess_shutdown_worker>")
 add_dependencies(miaow_simulation_unit_lifecycle_driver miaow_subprocess_shutdown_worker)
 
@@ -67,6 +68,14 @@ miaow_add_example_test(
     EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
     REGRESSION subprocess_launch_failure
     CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/subprocess_launch_failure.json"
+)
+
+miaow_add_example_test(
+    TEST_NAME miaow_subprocess_startup_timeout
+    EXECUTABLE_TARGET miaow_simulation_unit_lifecycle_driver
+    REGRESSION subprocess_startup_timeout
+    SUBPROCESS
+    CASE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cases/subprocess_startup_timeout.json"
 )
 
 foreach(scenario within_grace grace_expired)
