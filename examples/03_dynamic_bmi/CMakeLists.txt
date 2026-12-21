@@ -86,6 +86,7 @@ if(BUILD_TESTING)
     )
     miaow_add_example_test(
         TEST_NAME miaow_bmi_cached_sequence
+        SUBPROCESS
         EXECUTABLE_TARGET miaow_bmi_dispatch_driver
         REGRESSION bmi_cached_sequence
         CASE_FILE "${PROJECT_SOURCE_DIR}/tests/cases/bmi_cached_sequence.json"

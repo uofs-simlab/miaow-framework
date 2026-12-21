@@ -130,7 +130,7 @@ std::span<const caf::config_value> input_values(std::span<const caf::config_valu
 void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
                      std::span<const caf::config_value> inputs,
                      caf::config_value::list& output, std::string_view& operation) {
-    for (const BmiInstruction& instruction : program) {
+    for (const BmiInstruction& instruction : program.instructions()) {
         if (const auto* setter = std::get_if<BmiSetValue>(&instruction)) {
             operation = "set_value";
             if (const auto* input = std::get_if<BmiInput>(&setter->values_)) {
@@ -301,11 +301,10 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
         const bool creates_model =
             task.operation_ == "run" || task.operation_ == "initialize";
         const bool uses_retained_model =
-            task.operation_ == "cache_sequence" || task.operation_ == "sequence" ||
-            task.operation_ == "update_until" || task.operation_ == "update" ||
-            task.operation_ == "get_current_time" || task.operation_ == "get_value" ||
-            task.operation_ == "get_value_at_indices" || task.operation_ == "set_value" ||
-            task.operation_ == "finalize";
+            task.operation_ == "sequence" || task.operation_ == "update_until" ||
+            task.operation_ == "update" || task.operation_ == "get_current_time" ||
+            task.operation_ == "get_value" || task.operation_ == "get_value_at_indices" ||
+            task.operation_ == "set_value" || task.operation_ == "finalize";
 
         // if the operation creates a model, ensure no model is already retained
         if (creates_model && model_) {
@@ -366,25 +365,15 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
             return TaskResult{TaskStatus::succeeded, {}};
         }
 
-        // Retain one program for subsequent sequence tasks on this unit
-        if (task.operation_ == "cache_sequence") {
-            const std::int64_t sequence_id = next_sequence_id_;
-            cached_sequences_.emplace(sequence_id, task.program_.value());
-            ++next_sequence_id_;
-            return TaskResult{TaskStatus::succeeded, {}, caf::config_value{sequence_id}};
-        }
-
         if (task.operation_ == "sequence") {
-            std::span<const caf::config_value> inputs = task.args_;
-            const BmiProgram& program =
-                task.program_
-                    ? *task.program_
-                    : cached_sequences_.at(caf::get<std::int64_t>(task.args_.at(0)));
-            if (!task.program_) {
-                inputs = inputs.subspan(1);
-            }
+            const BmiProgram& program = task.program_
+                                            ? *task.program_
+                                            : cached_programs_.at(task.program_id_.value());
             caf::config_value::list output;
-            execute_program(*model_, program, inputs, output, instruction);
+            execute_program(*model_, program, task.args_, output, instruction);
+            if (task.program_ && task.program_id_) {
+                cached_programs_.insert_or_assign(*task.program_id_, program);
+            }
             return TaskResult{TaskStatus::succeeded,
                               {},
                               caf::config_value{std::move(output)}};
@@ -437,7 +426,7 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
             // Release ownership before calling Finalize so failure is not retried
             std::unique_ptr<bmi_api::Bmi> model = std::move(model_);
             model_failed_ = false;
-            cached_sequences_.clear();
+            cached_programs_.clear();
             // Convert and destroy plugin exceptions before releasing the model
             try {
                 model->Finalize();

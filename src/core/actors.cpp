@@ -263,6 +263,7 @@ void Job::unit_terminated(std::size_t unit_index, const caf::error& reason) {
     UnitBinding& unit = units_[unit_index];
     unit.deadline_.dispose();
     unit.simulation_unit_actor_ = {};
+    unit.program_ids_.clear();
     fail_unit(unit_index, "simulation unit terminated: " + caf::to_string(reason));
     // A timed-out task keeps its slot while the unit finishes shutting down.
     if (unit.active_task_index_) {
@@ -517,6 +518,22 @@ void Job::send_task(std::size_t task_index) {
     Task execution_task{task.unit_id_, task.operation_, task.args_};
     execution_task.task_output_dir_ = task.task_output_dir_;
     execution_task.program_ = task.program_;
+    UnitBinding& unit = units_[unit_index];
+    std::shared_ptr<const std::vector<BmiInstruction>> new_program;
+    if (task.operation_ == "finalize") {
+        unit.program_ids_.clear();
+    } else if (task.program_ && task.program_->cache_on_first_use_ &&
+               unit.simulation_unit_actor_.node() != self_->node()) {
+        const auto& instructions = task.program_->instructions_;
+        const auto found = unit.program_ids_.find(instructions);
+        if (found == unit.program_ids_.end()) {
+            new_program = instructions;
+            execution_task.program_id_ = unit.program_ids_.size();
+        } else {
+            execution_task.program_id_ = found->second;
+            execution_task.program_.reset();
+        }
+    }
     std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
     for (const auto& [consumer_argument_index, producer] : task.output_references_) {
         // CAF cannot deserialize null placeholders in argument lists. The consumer
@@ -540,7 +557,11 @@ void Job::send_task(std::size_t task_index) {
                std::move(inputs), task.deliver_output_to_job_)
         .request(units_[unit_index].simulation_unit_actor_, caf::infinite)
         .then(
-            [this, unit_index, task_index](TaskResult result) {
+            [this, unit_index, task_index, new_program](TaskResult result) {
+                if (new_program && result.record_.status_ == TaskStatus::succeeded) {
+                    auto& ids = units_[unit_index].program_ids_;
+                    ids.emplace(new_program, ids.size());
+                }
                 complete_task(unit_index, task_index, std::move(result));
             },
             [this, unit_index, task_index](const caf::error& error) {

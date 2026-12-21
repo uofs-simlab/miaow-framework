@@ -328,23 +328,22 @@ inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& 
                                   caf::config_value::dictionary model_config) {
     model_config.insert("backend", "cpp");
     model_config.insert("plugin_path", MIAOW_CPP_HEAT_PLUGIN_PATH);
-    const miaow::TaskExecutorId executor = registry.add<miaow::DynamicBmiTaskExecutor>();
+    const miaow::TaskExecutorId executor =
+        registry.add_subprocess(miaow::bmi_subprocess_executable_path());
     const miaow::SimulationUnitId unit = job.add_unit("cpp", executor);
     const miaow::TaskId initialized = job.add_task(unit, "initialize", model_config);
 
     // Write the field from an input slice, then read in the requested index order
     const std::string temperature = "plate_surface__temperature";
-    const miaow::BmiProgram program{miaow::BmiSetValue{temperature,
-                                                       miaow::BmiInput{0, 1, 25}},
-                                    miaow::BmiGetValueAtIndices{temperature,
-                                                                std::vector<int>{4, 1, 3}}};
-    const miaow::TaskId cached = job.add_task(unit, initialized, "cache_sequence", program);
+    const miaow::BmiProgram program = miaow::cache_on_first_use(
+        {miaow::BmiSetValue{temperature, miaow::BmiInput{0, 1, 25}},
+         miaow::BmiGetValueAtIndices{temperature, std::vector<int>{4, 1, 3}}});
     std::vector<double> values;
     for (int index = 0; index <= 25; ++index) {
         values.push_back(static_cast<double>(index));
     }
-    const miaow::TaskId executed =
-        job.add_task(unit, "sequence", miaow::output_of(cached), std::move(values));
+    const miaow::TaskId first = job.add_task(unit, initialized, program, values);
+    const miaow::TaskId executed = job.add_task(unit, first, program, std::move(values));
     job.request_output(executed);
     job.add_task(unit, executed, "finalize");
 }
