@@ -13,12 +13,37 @@
         "MIAOW_CAF_PROVIDER": "auto",
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "pmix",
+      "inherits": "default",
+      "displayName": "PMIx",
+      "binaryDir": "${sourceDir}/build/pmix",
+      "cacheVariables": {
+        "MIAOW_USE_PMIX": "ON"
+      }
     }
   ],
   "buildPresets": [
     {
       "name": "default",
       "configurePreset": "default"
+    },
+    {
+      "name": "pmix",
+      "configurePreset": "pmix"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "pmix",
+      "configurePreset": "pmix",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
     }
   ]
 }
