@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,8 +22,8 @@ namespace {
 
 // Read a complete variable or selected indices into a copied list of its native type
 template <class Value>
-TaskResult get_value(bmi_api::Bmi& model, const std::string& name,
-                     std::vector<int>* indices = nullptr) {
+void get_value(bmi_api::Bmi& model, const std::string& name,
+               caf::config_value::list& output, std::vector<int>* indices) {
     const int item_size = model.GetVarItemsize(name);
     const int byte_count = model.GetVarNbytes(name);
     if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
@@ -37,8 +38,9 @@ TaskResult get_value(bmi_api::Bmi& model, const std::string& name,
     } else {
         model.GetValue(name, values.data());
     }
-    caf::config_value::list output;
-    output.reserve(values.size());
+    if (output.empty()) {
+        output.reserve(values.size());
+    }
     for (Value value : values) {
         if constexpr (std::is_integral_v<Value>) {
             output.emplace_back(static_cast<caf::config_value::integer>(value));
@@ -46,13 +48,12 @@ TaskResult get_value(bmi_api::Bmi& model, const std::string& name,
             output.emplace_back(static_cast<double>(value));
         }
     }
-    return TaskResult{TaskStatus::succeeded, {}, caf::config_value{std::move(output)}};
 }
 
 // Write a complete variable after checking the input against its native BMI type
 template <class Value>
-TaskResult set_value(bmi_api::Bmi& model, const std::string& name,
-                     const caf::config_value::list& input) {
+void set_value(bmi_api::Bmi& model, const std::string& name,
+               std::span<const caf::config_value> input) {
     const int item_size = model.GetVarItemsize(name);
     const int byte_count = model.GetVarNbytes(name);
     if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
@@ -83,7 +84,37 @@ TaskResult set_value(bmi_api::Bmi& model, const std::string& name,
         }
     }
     model.SetValue(name, values.data());
-    return TaskResult{TaskStatus::succeeded, {}};
+}
+
+// Use the same native conversions for individual calls and program instructions
+void read_variable(bmi_api::Bmi& model, const std::string& name,
+                   caf::config_value::list& output, std::vector<int>* indices = nullptr) {
+    const std::string type = model.GetVarType(name);
+    if (type == "double") {
+        return get_value<double>(model, name, output, indices);
+    }
+    if (type == "float") {
+        return get_value<float>(model, name, output, indices);
+    }
+    if (type == "int") {
+        return get_value<int>(model, name, output, indices);
+    }
+    throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+}
+
+void write_variable(bmi_api::Bmi& model, const std::string& name,
+                    std::span<const caf::config_value> input) {
+    const std::string type = model.GetVarType(name);
+    if (type == "double") {
+        return set_value<double>(model, name, input);
+    }
+    if (type == "float") {
+        return set_value<float>(model, name, input);
+    }
+    if (type == "int") {
+        return set_value<int>(model, name, input);
+    }
+    throw std::runtime_error("unsupported BMI variable type '" + type + "'");
 }
 
 // Seconds per unit reported by the model clock
@@ -388,34 +419,19 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
                 indices = std::move(*converted);
                 selected_indices = &indices;
             }
-            const std::string type = model_->GetVarType(name);
-            if (type == "double") {
-                return get_value<double>(*model_, name, selected_indices);
-            }
-            if (type == "float") {
-                return get_value<float>(*model_, name, selected_indices);
-            }
-            if (type == "int") {
-                return get_value<int>(*model_, name, selected_indices);
-            }
-            throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+            caf::config_value::list output;
+            read_variable(*model_, name, output, selected_indices);
+            return TaskResult{TaskStatus::succeeded,
+                              {},
+                              caf::config_value{std::move(output)}};
         }
 
         // Set model variable value operation
         if (task.operation_ == "set_value") {
             const std::string& name = caf::get<std::string>(task.args_.at(0));
-            const std::string type = model_->GetVarType(name);
-            const auto& input = caf::get<caf::config_value::list>(task.args_.at(1));
-            if (type == "double") {
-                return set_value<double>(*model_, name, input);
-            }
-            if (type == "float") {
-                return set_value<float>(*model_, name, input);
-            }
-            if (type == "int") {
-                return set_value<int>(*model_, name, input);
-            }
-            throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+            write_variable(*model_, name,
+                           caf::get<caf::config_value::list>(task.args_.at(1)));
+            return TaskResult{TaskStatus::succeeded, {}};
         }
 
         // Model finalization operation
