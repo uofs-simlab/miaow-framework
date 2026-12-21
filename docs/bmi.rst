@@ -117,36 +117,44 @@ BMI metadata selects a native ``float``, ``double``, or ``int`` buffer. Setters 
 
 Item sizes must match the native type, byte counts must be non-negative multiples of the item size, and setter lists must match the element count. Unsupported types or inconsistent metadata fail the task. The Fortran bridge translates ``real``/``float`` to ``float``, ``integer``/``int`` to ``int``, and ``double``/``float64``/``double precision`` to ``double``.
 
-Serial BMI sequences
---------------------
+BMI programs
+------------
 
-``BmiSequence`` groups consecutive ``set_value``, ``update``, ``get_value``, and ``get_value_at_indices`` operations into one task on an initialized unit. The executor completes each operation before starting the next, using the same native numeric conversions as individual tasks. A subprocess-backed unit receives one request for the entire sequence. Initialization, finalization, and nested sequences remain separate tasks.
+A ``miaow::BmiProgram`` is a vector of typed instructions. A single task executes them in order on one initialized model. For example, the following program sets a temperature field from an upstream output, advances the model once, and reads runoff.
 
 .. code-block:: cpp
 
-   miaow::BmiSequence operations;
-   operations.set_value_from_input("temperature", 0, 0, 1);
-   operations.update();
-   operations.get_value("runoff");
+   const miaow::BmiProgram program{
+       miaow::BmiSetValue{"temperature", miaow::BmiInput{0}},
+       miaow::BmiUpdate{},
+       miaow::BmiGetValue{"runoff"}};
    const miaow::TaskId advanced = job.add_task(
-       unit, initialized, "sequence",
-       std::move(operations).instructions(), miaow::output_of(temperatures));
+       unit,                            // Retained model
+       initialized,                     // Ordering prerequisite
+       program,                         // Instructions to execute
+       miaow::output_of(temperatures));  // Input 0
 
-Inputs are task arguments following the instruction program. ``set_value_from_input(name, input, offset, count)`` selects ``count`` consecutive values beginning at ``offset`` from the zero-based input slot. ``get_value_at_indices_from_input()`` uses the same selection to obtain integer indices. Literal setters accept vectors, and indexed reads can instead take a literal ``std::vector<int>``. Slice fields and array ranges are checked before access.
+``BmiInput{0}`` selects the entire first input. ``BmiInput{0, offset, count}`` selects a contiguous slice starting at a zero-based offset. Omitting the count selects the remaining elements. A setter can also take a literal numeric vector. Both forms use the same native conversions as individual BMI tasks.
 
-Each read appends its flat values to ``TaskResult::output_`` in operation order. Updates and setters add no output. A failed operation stops the sequence immediately; earlier model changes remain applied, and the retained model then permits only finalization, as with an individual failed operation.
+``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, append instructions with ``push_back()`` in a C++ loop before submission.
 
-``std::move(operations).instructions()`` returns one ``caf::config_value`` argument. To cache a program so that it can be reused without copying or transmitting its instructions on each execution, submit ``cache_sequence`` on the initialized unit. This operation stores the instructions without executing them and returns an integer program ID as its task output. Pass that output as the first argument of later ``sequence`` tasks to execute the cached program:
+A failed instruction stops execution. Earlier model changes remain applied, and the model then permits only finalization. Initialization and finalization are separate tasks.
+
+Caching a program
+^^^^^^^^^^^^^^^^^
+
+To reuse instructions on a unit, submit a ``cache_sequence`` task after initialization. It stores the program without executing it and returns an integer ID. The following example is an alternative to the inline submission above.
 
 .. code-block:: cpp
 
    const miaow::TaskId cached = job.add_task(
-       unit, initialized, "cache_sequence", std::move(operations).instructions());
+       unit, initialized, "cache_sequence", program);
    const miaow::TaskId advanced = job.add_task(
-       unit, "sequence",
-       miaow::output_of(cached), miaow::output_of(temperatures));
+       unit, "sequence",                 // Execute on the same unit
+       miaow::output_of(cached),         // Program ID
+       miaow::output_of(temperatures));  // Input 0
 
-The two ``output_of()`` arguments make the cache task and the input producer prerequisites. Declare any other preceding model tasks that must succeed before the sequence runs as explicit prerequisites. Input slots and read outputs are identical for cached and inline programs. Each program ID belongs to the unit that cached it; register the program separately on every unit that uses it. Finalization clears the cached programs, including when the BMI finalization call fails. IDs are not reused after reinitialization, and a missing ID fails the sequence task. Static, dynamic, and subprocess executors support the same operations.
+Each ``output_of()`` adds its producer as a prerequisite. Pass the previous model task before ``"sequence"`` when subsequent executions require ordering. The ID does not count as an input. Finalization clears the unit's programs and IDs are never reused. Static, dynamic, and subprocess executors support both forms. A subprocess receives one request per task, and cached calls transmit only the ID and inputs.
 
 Dynamic BMI plugin
 ------------------

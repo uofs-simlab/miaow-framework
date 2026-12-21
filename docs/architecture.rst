@@ -161,7 +161,7 @@ A controller can release the producer's data in the final consumer's completion 
        job.release_task_data(producer);
    }
 
-For the producer task, ``release_task_data()`` clears ``Task::args_``, ``Task::dependencies_``, and ``Task::output_references_``, freeing their allocated storage. It also erases the job's collected output, if present. Finish reading borrowed task data before releasing it. Repeated release is harmless.
+For the producer task, ``release_task_data()`` clears ``Task::program_``, ``Task::args_``, ``Task::dependencies_``, and ``Task::output_references_``, freeing their allocated storage. It also erases the job's collected output, if present. Finish reading borrowed task data before releasing it. Repeated release is harmless.
 
 The task ID continues to index the same entries. The following fields remain allocated:
 

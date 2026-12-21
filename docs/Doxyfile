@@ -9,6 +9,7 @@ XML_OUTPUT = xml
 
 INPUT = include/miaow.hpp \
         include/miaow_bmi.hpp \
+        include/miaow_bmi_program.hpp \
         include/miaow_io.hpp
 RECURSIVE = NO
 EXCLUDE_PATTERNS = */third_party/*

@@ -112,6 +112,27 @@ Pass BMI configuration as a ``caf::config_value::dictionary`` argument to ``Job:
 
 .. doxygenvariable:: miaow::default_bmi_time_step_tolerance_seconds
 
+BMI programs
+~~~~~~~~~~~~
+
+.. doxygentypedef:: miaow::BmiProgram
+
+.. doxygentypedef:: miaow::BmiInstruction
+
+.. doxygenstruct:: miaow::BmiInput
+   :members:
+
+.. doxygenstruct:: miaow::BmiSetValue
+   :members:
+
+.. doxygenstruct:: miaow::BmiUpdate
+
+.. doxygenstruct:: miaow::BmiGetValue
+   :members:
+
+.. doxygenstruct:: miaow::BmiGetValueAtIndices
+   :members:
+
 Task executors
 ~~~~~~~~~~~~~~
 
