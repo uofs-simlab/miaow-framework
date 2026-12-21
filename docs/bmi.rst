@@ -120,7 +120,7 @@ Item sizes must match the native type, byte counts must be non-negative multiple
 BMI programs
 ------------
 
-A ``miaow::BmiProgram`` is a vector of typed instructions. A single task executes them in order on one initialized model. For example, the following program sets a temperature field from an upstream output, advances the model once, and reads runoff.
+A ``miaow::BmiProgram`` holds an immutable list of typed instructions. A single task executes them in order on one initialized model. For example, the following program sets a temperature field from an upstream output, advances the model once, and reads runoff.
 
 .. code-block:: cpp
 
@@ -136,25 +136,28 @@ A ``miaow::BmiProgram`` is a vector of typed instructions. A single task execute
 
 ``BmiInput{0}`` selects the entire first input. ``BmiInput{0, offset, count}`` selects a contiguous slice starting at a zero-based offset. Omitting the count selects the remaining elements. A setter can also take a literal numeric vector. Both forms use the same native conversions as individual BMI tasks.
 
-``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, append instructions with ``push_back()`` in a C++ loop before submission.
+``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, build a ``std::vector<miaow::BmiInstruction>`` in a C++ loop, then pass it to ``miaow::BmiProgram{std::move(instructions)}``.
 
 A failed instruction stops execution. Earlier model changes remain applied, and the model then permits only finalization. Initialization and finalization are separate tasks.
 
 Caching a program
 ^^^^^^^^^^^^^^^^^
 
-To reuse instructions on a unit, submit a ``cache_sequence`` task after initialization. It stores the program without executing it and returns an integer ID. The following example is an alternative to the inline submission above.
+In-process tasks share the instructions of a program automatically. For subprocess execution, ``cache_on_first_use()`` returns a ``BmiProgram`` that sends its instructions only on the first successful use per model. Calling the helper schedules no work. For example, to reuse the program above with successive temperature fields, replace the submission with the following loop.
 
 .. code-block:: cpp
 
-   const miaow::TaskId cached = job.add_task(
-       unit, initialized, "cache_sequence", program);
-   const miaow::TaskId advanced = job.add_task(
-       unit, "sequence",                 // Execute on the same unit
-       miaow::output_of(cached),         // Program ID
-       miaow::output_of(temperatures));  // Input 0
+   const auto regular = miaow::cache_on_first_use(program);
+   miaow::TaskId previous = initialized;
+   for (miaow::TaskId forcing : temperature_tasks) {
+       previous = job.add_task(
+           unit,                        // Retained model
+           previous,                    // Ordering prerequisite
+           regular,                     // Same program on every call
+           miaow::output_of(forcing));  // Input 0 for this call
+   }
 
-Each ``output_of()`` adds its producer as a prerequisite. Pass the previous model task before ``"sequence"`` when subsequent executions require ordering. The ID does not count as an input. Finalization clears the unit's programs and IDs are never reused. Static, dynamic, and subprocess executors support both forms. A subprocess receives one request per task, and cached calls transmit only the ID and inputs.
+Each execution reads its own inputs, updates the model, and produces a fresh output. Reuse the returned program or a copy. Independently constructed programs have distinct identities, even when their instructions are identical. Finalization clears the cache. A plain program sends its instructions with each subprocess request.
 
 Dynamic BMI plugin
 ------------------
