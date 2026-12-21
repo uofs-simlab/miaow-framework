@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "pmix.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -39,6 +40,74 @@
 extern char** environ;
 
 namespace miaow::core {
+
+caf::behavior ProcessManager::make_behavior() {
+    if (session_->rank_ == 0) {
+        managers_.resize(session_->process_count_);
+        managers_[0] = caf::actor_cast<caf::actor>(self_);
+        hostnames_.resize(session_->process_count_);
+        hostnames_[0] = session_->hostname_;
+    }
+
+    return {
+#ifdef MIAOW_USE_PMIX
+        [this](caf::open_atom, const caf::actor& parent) {
+            self_->monitor(parent, [this](const caf::error& reason) {
+                if (reason) {
+                    PmixSession::abort("Lost connection to rank 0: " +
+                                       caf::to_string(reason));
+                }
+                self_->quit(reason);
+            });
+
+            auto reply = self_->make_response_promise<caf::pong_atom>();
+            self_->mail(register_process_atom_v, session_->rank_, session_->hostname_)
+                .request(parent, caf::infinite)
+                .then([reply](caf::pong_atom) mutable { reply.deliver(caf::pong_atom_v); },
+                      [reply](const caf::error& error) mutable { reply.deliver(error); });
+            return reply;
+        },
+        [this](caf::open_atom) -> caf::result<caf::pong_atom> {
+            if (registered_ == session_->process_count_) {
+                return caf::pong_atom_v;
+            }
+            startup_ = self_->make_response_promise<caf::pong_atom>();
+            return startup_;
+        },
+        // The coordinator keeps fixed processes addressable by rank until shutdown.
+        [this](register_process_atom, ProcessRank rank, std::string host) {
+            caf::actor& manager = managers_.at(rank);
+            manager = caf::actor_cast<caf::actor>(self_->current_sender());
+            hostnames_[rank] = std::move(host);
+            self_->monitor(manager, [this, rank](const caf::error& reason) {
+                if (!closing_) {
+                    PmixSession::abort("Lost connection to rank " + std::to_string(rank) +
+                                       ": " + caf::to_string(reason));
+                } else if (--registered_ == 1) {
+                    self_->quit();
+                }
+            });
+            if (++registered_ == managers_.size()) {
+                print_processes();
+                if (startup_.pending()) {
+                    startup_.deliver(caf::pong_atom_v);
+                }
+            }
+            return caf::pong_atom_v;
+        },
+#endif
+        [this](caf::close_atom) {
+            if (managers_.size() <= 1) {
+                self_->quit();
+                return;
+            }
+            // The coordinator waits for the monitors to confirm that all peers stopped.
+            closing_ = true;
+            for (std::size_t rank = 1; rank < managers_.size(); ++rank) {
+                self_->mail(caf::close_atom_v).send(managers_[rank]);
+            }
+        }};
+}
 
 namespace {
 

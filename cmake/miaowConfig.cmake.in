@@ -2,6 +2,10 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(nlohmann_json @MIAOW_JSON_VERSION@ CONFIG)
+if(@MIAOW_USE_PMIX@)
+    find_dependency(PkgConfig)
+    pkg_check_modules(PMIX REQUIRED IMPORTED_TARGET pmix)
+endif()
 
 # Normalize the CAF target variants supported by MIAOW
 set(MIAOW_CAF_CORE_TARGET "")
