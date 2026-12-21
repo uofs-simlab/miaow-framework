@@ -86,35 +86,31 @@ void set_value(bmi_api::Bmi& model, const std::string& name,
     model.SetValue(name, values.data());
 }
 
-// Use the same native conversions for individual calls and program instructions
-void read_variable(bmi_api::Bmi& model, const std::string& name,
-                   caf::config_value::list& output, std::vector<int>* indices = nullptr) {
+// Select the same native types for individual calls and program instructions.
+void with_variable_type(bmi_api::Bmi& model, const std::string& name, auto apply) {
     const std::string type = model.GetVarType(name);
     if (type == "double") {
-        return get_value<double>(model, name, output, indices);
+        apply.template operator()<double>();
+    } else if (type == "float") {
+        apply.template operator()<float>();
+    } else if (type == "int") {
+        apply.template operator()<int>();
+    } else {
+        throw std::runtime_error("unsupported BMI variable type '" + type + "'");
     }
-    if (type == "float") {
-        return get_value<float>(model, name, output, indices);
-    }
-    if (type == "int") {
-        return get_value<int>(model, name, output, indices);
-    }
-    throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+}
+
+void read_variable(bmi_api::Bmi& model, const std::string& name,
+                   caf::config_value::list& output, std::vector<int>* indices = nullptr) {
+    with_variable_type(model, name, [&]<class Value> {
+        get_value<Value>(model, name, output, indices);
+    });
 }
 
 void write_variable(bmi_api::Bmi& model, const std::string& name,
                     std::span<const caf::config_value> input) {
-    const std::string type = model.GetVarType(name);
-    if (type == "double") {
-        return set_value<double>(model, name, input);
-    }
-    if (type == "float") {
-        return set_value<float>(model, name, input);
-    }
-    if (type == "int") {
-        return set_value<int>(model, name, input);
-    }
-    throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+    with_variable_type(model, name,
+                       [&]<class Value> { set_value<Value>(model, name, input); });
 }
 
 // Inputs follow the cached program ID, if present. Borrow slices until the call returns.
@@ -129,14 +125,6 @@ std::span<const caf::config_value> input_values(std::span<const caf::config_valu
     }
     return std::span{values}.subspan(input.offset_,
                                      input.count_.value_or(std::dynamic_extent));
-}
-
-std::vector<int> read_indices(const caf::config_value& argument) {
-    caf::expected<std::vector<int>> indices = caf::get_as<std::vector<int>>(argument);
-    if (!indices) {
-        throw std::runtime_error(caf::to_string(indices.error()));
-    }
-    return std::move(*indices);
 }
 
 void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
@@ -163,8 +151,14 @@ void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
             std::vector<int> indices;
             if (const auto* input = std::get_if<BmiInput>(&indexed.indices_)) {
                 const auto values = input_values(inputs, *input);
-                indices = read_indices(caf::config_value{
-                    caf::config_value::list{values.begin(), values.end()}});
+                indices.reserve(values.size());
+                for (const caf::config_value& value : values) {
+                    const caf::expected<int> index = caf::get_as<int>(value);
+                    if (!index) {
+                        throw std::runtime_error(caf::to_string(index.error()));
+                    }
+                    indices.push_back(*index);
+                }
             } else {
                 indices = std::get<std::vector<int>>(indexed.indices_);
             }
@@ -301,10 +295,7 @@ BmiTaskExecutor::~BmiTaskExecutor() {
 }
 
 caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
-    return execute_operation(task);
-}
-
-TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
+    std::string_view instruction;
     try {
         // Validate model state before dispatching the selected operation
         const bool creates_model =
@@ -393,15 +384,7 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
                 inputs = inputs.subspan(1);
             }
             caf::config_value::list output;
-            std::string_view operation;
-            try {
-                execute_program(*model_, program, inputs, output, operation);
-            } catch (...) {
-                model_failed_ = true;
-                return make_failed_task_result(std::current_exception(),
-                                               "sequence/" + std::string(operation) +
-                                                   ": BMI error");
-            }
+            execute_program(*model_, program, inputs, output, instruction);
             return TaskResult{TaskStatus::succeeded,
                               {},
                               caf::config_value{std::move(output)}};
@@ -426,7 +409,12 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
             std::vector<int> indices;
             std::vector<int>* selected_indices = nullptr;
             if (task.operation_ == "get_value_at_indices") {
-                indices = read_indices(task.args_.at(1));
+                caf::expected<std::vector<int>> converted =
+                    caf::get_as<std::vector<int>>(task.args_.at(1));
+                if (!converted) {
+                    throw std::runtime_error(caf::to_string(converted.error()));
+                }
+                indices = std::move(*converted);
                 selected_indices = &indices;
             }
             caf::config_value::list output;
@@ -465,7 +453,10 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
     } catch (...) {
         // A failed model call permits cleanup but no further updates or queries
         model_failed_ = model_ != nullptr;
-        return make_failed_task_result(std::current_exception(), "BMI error");
+        const std::string prefix =
+            instruction.empty() ? "BMI error"
+                                : "sequence/" + std::string(instruction) + ": BMI error";
+        return make_failed_task_result(std::current_exception(), prefix);
     }
 }
 
