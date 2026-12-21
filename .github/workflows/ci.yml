@@ -31,7 +31,7 @@ jobs:
           - name: Regression tests with sanitizers and coverage
             build_dir: build-sanitizers
             instrumented: true
-            distributed: false
+            distributed: true
             cxx_flags: >-
               -O1 -g -DNDEBUG -fsanitize=address,undefined
               -fno-sanitize-recover=undefined -fno-omit-frame-pointer
@@ -126,12 +126,14 @@ jobs:
         env:
           MIAOW_INSTRUMENTED_BUILD: ${{ matrix.instrumented }}
         run: |
+          test_filter=()
           if [[ "$MIAOW_INSTRUMENTED_BUILD" == true ]]; then
             mkdir -p "$RUNNER_TEMP/miaow-sanitizers"
             export ASAN_OPTIONS="detect_leaks=1:log_path=$RUNNER_TEMP/miaow-sanitizers/asan"
+          else
+            test_filter=(--label-regex "${{ matrix.distributed && 'distributed|subprocess' || 'regression' }}")
           fi
-          ctest --test-dir "$MIAOW_BUILD_DIR" \
-            --label-regex "${{ matrix.distributed && 'distributed|subprocess' || 'regression' }}" \
+          ctest --test-dir "$MIAOW_BUILD_DIR" "${test_filter[@]}" \
             --no-tests=error \
             --output-on-failure \
             --build-config Release
