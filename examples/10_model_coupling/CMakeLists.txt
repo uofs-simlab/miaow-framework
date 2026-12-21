@@ -26,4 +26,26 @@ if(BUILD_TESTING)
         REGRESSION model_coupling
         EXTERNAL_MODEL
     )
+
+    if(MIAOW_USE_PMIX AND PRTERUN_EXECUTABLE)
+        # Use the checked single-process output as the reference for both launches.
+        set_tests_properties(miaow_example_10_model_coupling PROPERTIES
+            FIXTURES_SETUP model_coupling_reference)
+        add_executable(miaow_distributed_model_coupling
+            "${PROJECT_SOURCE_DIR}/tests/distributed_model_coupling.cpp")
+        target_link_libraries(miaow_distributed_model_coupling PRIVATE
+            miaow miaow_model_coupling_model nlohmann_json::nlohmann_json)
+        add_dependencies(miaow_distributed_model_coupling miaow_model_coupling_checks)
+
+        foreach(count IN ITEMS 2 3)
+            add_test(NAME miaow_distributed_model_coupling_${count}
+                COMMAND "${PRTERUN_EXECUTABLE}" --map-by :OVERSUBSCRIBE -n ${count}
+                    $<TARGET_FILE:miaow_distributed_model_coupling>
+                    "${CMAKE_CURRENT_BINARY_DIR}/regression-output/miaow_example_10_model_coupling")
+            set_tests_properties(miaow_distributed_model_coupling_${count} PROPERTIES
+                FIXTURES_REQUIRED model_coupling_reference
+                WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                LABELS "distributed;external_model" PROCESSORS ${count} TIMEOUT 90)
+        endforeach()
+    endif()
 endif()

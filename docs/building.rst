@@ -59,13 +59,15 @@ A single test can be selected by name with the following command:
 PMIx and PRRTE
 --------------
 
-To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the two-process startup test when it finds ``prterun``.
+To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the startup and model coupling tests when it finds ``prterun``.
 
 .. code-block:: sh
 
    cmake -S . -B build -DMIAOW_USE_PMIX=ON
-   cmake --build build --target miaow_distributed_runtime
+   cmake --build build --target miaow_distributed_runtime miaow_distributed_model_coupling
    ctest --test-dir build -L distributed --no-tests=error --output-on-failure
+
+CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job explicitly selects ranks 1 and 2. The next two jobs use automatic placement and run on ranks 0 and 1, then 2 and 0.
 
 Launch a distributed application with ``prterun -n 2 ./simulation`` or, on a cluster with the Slurm PMIx plugin, ``srun --mpi=pmix -n 2 ./simulation``. For Slurm, use a compatible site installation of PMIx. PRRTE is only required for launches through ``prterun``.
 

@@ -76,9 +76,9 @@ void Job::finish_job() {
     if (!finishing_) {
         return;
     }
-    // If any unit actors are still alive, defer finalization until they terminate
+    // A first dispatch can still be waiting for its actor handle.
     for (const UnitBinding& unit : units_) {
-        if (unit.simulation_unit_actor_) {
+        if (unit.simulation_unit_actor_ || unit.active_task_index_) {
             return;
         }
     }
@@ -241,7 +241,9 @@ void Job::fail_unit(std::size_t unit_index, std::string reason) {
         record_task(task_index, make_failed_task_result(reason, "Unit failure"));
         return true;
     });
-    caf::anon_mail(core::shutdown_atom_v).urgent().send(unit.simulation_unit_actor_);
+    if (unit.simulation_unit_actor_) {
+        caf::anon_mail(core::shutdown_atom_v).urgent().send(unit.simulation_unit_actor_);
+    }
 }
 
 void Job::unit_terminated(std::size_t unit_index, const caf::error& reason) {
@@ -415,42 +417,8 @@ void Job::dispatch_tasks() {
         const std::size_t task_index = *pending;
         const std::size_t unit_index = tasks_[task_index].unit_id_;
 
-        // Send producer addresses with the task. The job schedules using completion
-        // records; the consumer obtains each referenced value directly from its owner.
-        const Task& task = tasks_[task_index];
-        Task execution_task{task.unit_id_, task.operation_, task.args_};
-        execution_task.task_output_dir_ = task.task_output_dir_;
-        std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
-        for (const auto& [consumer_argument_index, producer] : task.output_references_) {
-            const UnitBinding& owner = units_[tasks_[producer].unit_id_];
-            inputs.emplace_back(consumer_argument_index, producer,
-                                owner.simulation_unit_actor_);
-        }
-
-        // Start the unit actor when its first task is dispatched
         UnitBinding& unit = units_[unit_index];
-        if (!unit.simulation_unit_actor_) {
-            const std::string log_directory =
-                run_directory_.empty() ? std::string{}
-                                       : (std::filesystem::path(run_directory_) / "logs" /
-                                          ("job_" + std::to_string(job_id_)))
-                                             .string();
-            caf::actor simulation_unit_actor =
-                self_->spawn(caf::actor_from_state<SimulationUnit>, unit.task_executor_id_,
-                             task_executor_registry_, subprocess_registration_actor_,
-                             subprocess_registration_port_,
-                             runtime_options_.task_request_timeout_,
-                             runtime_options_.subprocess_shutdown_grace_period_,
-                             log_directory);
-            self_->monitor(simulation_unit_actor,
-                           [this, unit_index](const caf::error& reason) {
-                               unit_terminated(unit_index, reason);
-                           });
-            unit.simulation_unit_actor_ = std::move(simulation_unit_actor);
-        }
-
         // Remove the selected task from the queue and occupy one task slot
-        const caf::actor& simulation_unit_actor = unit.simulation_unit_actor_;
         unit.active_task_index_ = task_index;
         pending_task_indices_.erase(pending);
         // Any shared reservation now belongs to the dispatched task.
@@ -458,38 +426,26 @@ void Job::dispatch_tasks() {
         ++active_task_count_;
         --idle_unit_count;
 
-        // The job deadline covers input retrieval. The unit starts the task timeout
-        // once the arguments are ready and it can call the executor.
-        task_timings_[task_index].dispatch_offset_ns_ =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                std::chrono::steady_clock::now() - job_start_time_)
-                .count();
+        if (unit.simulation_unit_actor_) {
+            prepare_inputs(task_index);
+            continue;
+        }
+
+        // Reserve the task slot while the selected process starts the actor.
         self_
-            ->mail(caf::get_atom_v, static_cast<TaskId>(task_index),
-                   std::move(execution_task), std::move(inputs),
-                   task.deliver_output_to_job_)
-            .request(simulation_unit_actor, caf::infinite)
+            ->mail(core::create_unit_atom_v, job_id_, unit_index, unit.task_executor_id_,
+                   unit.process_rank_, run_directory_)
+            .request(process_manager_, caf::infinite)
             .then(
-                [this, unit_index, task_index](TaskResult result) {
-                    complete_task(unit_index, task_index, std::move(result));
+                [this, unit_index, task_index](ProcessRank rank, caf::actor actor) {
+                    units_[unit_index].process_rank_ = rank;
+                    activate_unit(task_index, std::move(actor));
                 },
-                [this, unit_index, task_index](const caf::error& error) {
-                    if (finishing_ || task_records_[task_index]) {
-                        return;
+                [this, unit_index](const caf::error& error) {
+                    if (error == caf::sec::invalid_argument) {
+                        begin_job_error_shutdown(caf::to_string(error));
                     }
-                    if (is_receiver_down_or_broken_promise(error)) {
-                        // A unit can stop before replying to the job. Its termination
-                        // monitor reports the cause and fails the unit's queued work.
-                        return;
-                    }
-                    if (error == caf::sec::request_timeout) {
-                        fail_unit(unit_index, caf::to_string(error));
-                        advance();
-                    } else {
-                        complete_task(unit_index, task_index,
-                                      make_failed_task_result(caf::to_string(error),
-                                                              "CAF error"));
-                    }
+                    unit_terminated(unit_index, error);
                 });
     }
 
@@ -497,6 +453,102 @@ void Job::dispatch_tasks() {
     if (active_task_count_ == 0) {
         complete_job();
     }
+}
+
+void Job::activate_unit(std::size_t task_index, caf::actor simulation_unit_actor) {
+    const std::size_t unit_index = tasks_[task_index].unit_id_;
+    self_->monitor(simulation_unit_actor, [this, unit_index](const caf::error& reason) {
+        unit_terminated(unit_index, reason);
+    });
+    units_[unit_index].simulation_unit_actor_ = std::move(simulation_unit_actor);
+    if (finishing_) {
+        shutdown_unit(unit_index);
+        return;
+    }
+    prepare_inputs(task_index);
+}
+
+void Job::prepare_inputs(std::size_t task_index) {
+    const Task& task = tasks_[task_index];
+    if (!multiple_processes_) {
+        send_task(task_index);
+        return;
+    }
+    std::vector<SimulationUnitId> producers;
+    for (const auto& [argument, producer] : task.output_references_) {
+        const SimulationUnitId source = tasks_[producer].unit_id_;
+        if (source != task.unit_id_) {
+            producers.push_back(source);
+        }
+    }
+    if (producers.empty()) {
+        send_task(task_index);
+        return;
+    }
+    self_->mail(core::prepare_inputs_atom_v, job_id_, task.unit_id_, std::move(producers))
+        .request(process_manager_, caf::infinite)
+        .then(
+            [this, task_index](caf::pong_atom) {
+                if (!finishing_ && !task_records_[task_index]) {
+                    send_task(task_index);
+                }
+            },
+            [this, task_index](const caf::error& error) {
+                complete_task(tasks_[task_index].unit_id_, task_index,
+                              make_failed_task_result(caf::to_string(error),
+                                                      "Input preparation error"));
+            });
+}
+
+void Job::send_task(std::size_t task_index) {
+    const Task& task = tasks_[task_index];
+    const std::size_t unit_index = task.unit_id_;
+
+    // Send producer addresses so the consumer can fetch each output from its owner.
+    Task execution_task{task.unit_id_, task.operation_, task.args_};
+    execution_task.task_output_dir_ = task.task_output_dir_;
+    std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
+    for (const auto& [consumer_argument_index, producer] : task.output_references_) {
+        // CAF cannot deserialize null placeholders in argument lists. The consumer
+        // replaces this value with the producer's output before execution.
+        execution_task.args_[consumer_argument_index] = false;
+        const UnitBinding& owner = units_[tasks_[producer].unit_id_];
+        inputs.emplace_back(consumer_argument_index, producer,
+                            owner.simulation_unit_actor_);
+    }
+
+    // The job deadline covers input retrieval. The unit starts the task timeout
+    // once the arguments are ready and it can call the executor.
+    task_timings_[task_index].dispatch_offset_ns_ =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - job_start_time_)
+            .count();
+    self_
+        ->mail(caf::get_atom_v, static_cast<TaskId>(task_index), std::move(execution_task),
+               std::move(inputs), task.deliver_output_to_job_)
+        .request(units_[unit_index].simulation_unit_actor_, caf::infinite)
+        .then(
+            [this, unit_index, task_index](TaskResult result) {
+                complete_task(unit_index, task_index, std::move(result));
+            },
+            [this, unit_index, task_index](const caf::error& error) {
+                if (finishing_ || task_records_[task_index]) {
+                    return;
+                }
+                if (is_receiver_down_or_broken_promise(error)) {
+                    // A unit can stop before replying to the job. Its termination
+                    // monitor reports the cause and fails the unit's queued work.
+                    return;
+                }
+                if (error == caf::sec::request_timeout) {
+                    fail_unit(unit_index, caf::to_string(error));
+                    advance();
+                } else {
+                    complete_task(unit_index, task_index,
+                                  make_failed_task_result(caf::to_string(error),
+                                                          "CAF error"));
+                }
+            });
 }
 
 SimulationUnit::~SimulationUnit() {
@@ -510,14 +562,22 @@ SimulationUnit::SimulationUnit(
     std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
     caf::actor subprocess_registration_actor, std::uint16_t subprocess_registration_port,
     std::chrono::milliseconds task_request_timeout,
-    std::chrono::milliseconds subprocess_shutdown_grace_period, std::string log_directory)
+    std::chrono::milliseconds subprocess_shutdown_grace_period, std::string log_directory,
+    caf::actor job_actor)
     : task_executor_registry_(std::move(task_executor_registry)),
       subprocess_state_(std::make_unique<core::SubprocessState>(
           self, std::move(subprocess_registration_actor), subprocess_registration_port,
           task_request_timeout, subprocess_shutdown_grace_period,
           std::move(log_directory))),
       task_executor_id_(executor_id), self_(self),
-      task_request_timeout_(task_request_timeout) {}
+      task_request_timeout_(task_request_timeout) {
+    // A remote job may disappear before it can send a shutdown request.
+    if (job_actor) {
+        self_->monitor(job_actor, [self](const caf::error&) {
+            self->mail(core::shutdown_atom_v).urgent().send(self);
+        });
+    }
+}
 
 void SimulationUnit::fetch_inputs(
     TaskId task_id, Task task,
@@ -544,8 +604,9 @@ void SimulationUnit::fetch_inputs(
             .then(
                 [this, task_id, task = std::move(task), inputs = std::move(inputs),
                  consumer_argument_index, deliver_output_to_job,
-                 reply](caf::config_value value) mutable {
-                    task.args_[consumer_argument_index] = std::move(value);
+                 reply](std::optional<caf::config_value> value) mutable {
+                    task.args_[consumer_argument_index] =
+                        std::move(value).value_or(caf::config_value{});
                     fetch_inputs(task_id, std::move(task), std::move(inputs),
                                  deliver_output_to_job, reply);
                 },
@@ -615,13 +676,18 @@ caf::behavior SimulationUnit::make_behavior() {
                          reply);
             return reply;
         },
-        [this](core::fetch_output_atom, TaskId producer) -> caf::result<caf::config_value> {
+        [this](core::fetch_output_atom,
+               TaskId producer) -> caf::result<std::optional<caf::config_value>> {
             const auto found = task_outputs_.find(producer);
             if (found == task_outputs_.end()) {
                 return caf::make_error(caf::sec::invalid_argument,
                                        "task output unavailable");
             }
-            return found->second;
+            // CAF cannot decode a bare null config_value across processes.
+            if (found->second == caf::config_value{}) {
+                return std::optional<caf::config_value>{};
+            }
+            return std::optional<caf::config_value>{found->second};
         },
         [this](core::release_output_atom, TaskId producer) {
             task_outputs_.erase(producer);
@@ -672,9 +738,7 @@ caf::behavior SimulationUnit::make_behavior() {
 // CAF adopts the caller's Job as its state and supplies execution context
 Job::Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
          std::shared_ptr<Job> job, RuntimeOptions runtime_options,
-         std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-         caf::actor orchestrator_actor, caf::actor subprocess_registration_actor,
-         std::uint16_t subprocess_registration_port)
+         caf::actor orchestrator_actor, caf::actor process_manager, bool multiple_processes)
     : Job(std::move(*job)) {
     self_ = self;
     run_directory_ = std::move(run_directory);
@@ -682,10 +746,9 @@ Job::Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
     runtime_options_ = std::move(runtime_options);
     // Standalone jobs and workflow children inherit the same runtime default.
     max_workers_ = max_workers_.value_or(runtime_options_.max_workers());
-    task_executor_registry_ = std::move(task_executor_registry);
     orchestrator_actor_ = std::move(orchestrator_actor);
-    subprocess_registration_actor_ = std::move(subprocess_registration_actor);
-    subprocess_registration_port_ = subprocess_registration_port;
+    process_manager_ = std::move(process_manager);
+    multiple_processes_ = multiple_processes;
 }
 
 caf::behavior Job::make_behavior() {
@@ -773,17 +836,14 @@ caf::behavior Job::make_behavior() {
 namespace miaow::core {
 
 // Shared orchestrator actor that handles job submission and completion delivery
-Orchestrator::Orchestrator(
-    caf::event_based_actor* self, RuntimeOptions runtime_options, std::string run_directory,
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-    caf::actor subprocess_registration_actor, std::uint16_t subprocess_registration_port,
-    std::atomic<JobId>* next_job_id, std::mutex* pending_results_mutex,
-    PendingJobs* pending_jobs, PendingWorkflows* pending_workflows)
+Orchestrator::Orchestrator(caf::event_based_actor* self, RuntimeOptions runtime_options,
+                           std::string run_directory, caf::actor process_manager,
+                           bool multiple_processes, std::atomic<JobId>* next_job_id,
+                           std::mutex* pending_results_mutex, PendingJobs* pending_jobs,
+                           PendingWorkflows* pending_workflows)
     : self_(self), runtime_options_(std::move(runtime_options)),
       run_directory_(std::move(run_directory)),
-      task_executor_registry_(std::move(task_executor_registry)),
-      subprocess_registration_actor_(std::move(subprocess_registration_actor)),
-      subprocess_registration_port_(subprocess_registration_port),
+      process_manager_(std::move(process_manager)), multiple_processes_(multiple_processes),
       next_job_id_(next_job_id), pending_results_mutex_(pending_results_mutex),
       pending_jobs_(pending_jobs), pending_workflows_(pending_workflows) {}
 
@@ -819,9 +879,8 @@ void Orchestrator::start_job(JobId job_id, std::shared_ptr<Job> prepared_job,
     const caf::actor orchestrator_actor = caf::actor_cast<caf::actor>(self_);
     const caf::actor job_actor =
         self_->spawn(caf::actor_from_state<Job>, run_directory_, job_id,
-                     std::move(prepared_job), runtime_options_, task_executor_registry_,
-                     orchestrator_actor, subprocess_registration_actor_,
-                     subprocess_registration_port_);
+                     std::move(prepared_job), runtime_options_, orchestrator_actor,
+                     process_manager_, multiple_processes_);
     active_jobs_.emplace(job_id, ActiveJob{job_actor});
 
     // orchestrator_actor -> job_actor: run until the job has drained its units
@@ -980,9 +1039,6 @@ caf::behavior Orchestrator::make_behavior() {
                     // orchestrator_actor -> job_actor: stop one active job
                     caf::anon_mail(shutdown_atom_v).urgent().send(entry.second.job_actor_);
                 }
-                // orchestrator_actor -> subprocess_registration_actor: stop registration
-                caf::anon_send_exit(subprocess_registration_actor_,
-                                    caf::exit_reason::user_shutdown);
                 self_->quit();
             }};
 }
