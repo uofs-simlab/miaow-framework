@@ -8,6 +8,8 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -41,6 +43,7 @@ CAF_ALLOW_UNSAFE_MESSAGE_TYPE(std::shared_ptr<miaow::core::WorkflowSubmission>)
 // Register the internal types and atoms carried by MIAOW actor messages
 CAF_BEGIN_TYPE_ID_BLOCK(miaow_internal_module, caf::id_block::miaow_module::end)
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::Job>))
+CAF_ADD_TYPE_ID(miaow_internal_module, (std::optional<miaow::ProcessRank>))
 // Job deadline for the receiving job actor
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, job_timeout_atom, "jobtout")
 // Shutdown request for an orchestrator, job, or simulation unit actor
@@ -59,6 +62,9 @@ CAF_ADD_ATOM(miaow_internal_module, miaow::core, subprocess_startup_timeout_atom
              "substart")
 // Exit poll carrying the launch ID of the stopping child process
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, poll_subprocess_exit_atom, "pollsub")
+CAF_ADD_TYPE_ID(miaow_internal_module, (std::vector<miaow::SimulationUnitId>))
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, create_unit_atom, "createunit")
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, prepare_inputs_atom, "prepinputs")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, register_process_atom, "register")
 // Request one shared worker slot for the supplied job ID
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, request_worker_slot_atom, "reqslot")
@@ -70,6 +76,7 @@ CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::core::WorkflowSub
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, submit_child_atom, "subchild")
 // Unit-local execution and producer-owned task outputs.
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, execute_task_atom, "execute")
+CAF_ADD_TYPE_ID(miaow_internal_module, (std::optional<caf::config_value>))
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, fetch_output_atom, "fetchout")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, release_output_atom, "releaseout")
 CAF_ADD_TYPE_ID(miaow_internal_module,
@@ -103,12 +110,28 @@ class ProcessManager {
   public:
     caf::event_based_actor* self_;
     PmixSession* session_;
+    std::shared_ptr<const TaskExecutorRegistry> registry_;
+    RuntimeOptions options_;
+    caf::actor subprocess_registration_actor_;
+    std::uint16_t subprocess_registration_port_;
+
     caf::behavior make_behavior();
 
     std::vector<caf::actor> managers_;
-    std::vector<std::string> hostnames_;
+    std::vector<std::pair<std::string, std::uint16_t>> endpoints_;
+    std::size_t next_rank_{0};
     bool closing_{false};
     void print_processes() const;
+
+    struct Placement {
+        std::map<SimulationUnitId, ProcessRank> units_;
+        std::set<std::pair<ProcessRank, ProcessRank>> connected_;
+    };
+    std::unordered_map<JobId, Placement> placements_;
+    void prepare_inputs(JobId job, SimulationUnitId receiver,
+                        std::vector<SimulationUnitId> sources,
+                        caf::typed_response_promise<caf::pong_atom> reply);
+
     std::size_t registered_{1};
     caf::typed_response_promise<caf::pong_atom> startup_;
 };
@@ -293,12 +316,10 @@ class SubprocessRegistration {
 class Orchestrator {
   public:
     Orchestrator(caf::event_based_actor* self, RuntimeOptions runtime_options,
-                 std::string run_directory,
-                 std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-                 caf::actor subprocess_registration_actor,
-                 std::uint16_t subprocess_registration_port,
-                 std::atomic<JobId>* next_job_id, std::mutex* pending_results_mutex,
-                 PendingJobs* pending_jobs, PendingWorkflows* pending_workflows);
+                 std::string run_directory, caf::actor process_manager,
+                 bool multiple_processes, std::atomic<JobId>* next_job_id,
+                 std::mutex* pending_results_mutex, PendingJobs* pending_jobs,
+                 PendingWorkflows* pending_workflows);
 
     caf::behavior make_behavior();
 
@@ -316,9 +337,8 @@ class Orchestrator {
     caf::event_based_actor* self_;
     RuntimeOptions runtime_options_;
     std::string run_directory_;
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
-    caf::actor subprocess_registration_actor_;
-    std::uint16_t subprocess_registration_port_;
+    caf::actor process_manager_;
+    bool multiple_processes_;
 
     // Runtime-owned job ID counter shared by root jobs and workflow child jobs
     std::atomic<JobId>* next_job_id_;

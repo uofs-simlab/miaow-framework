@@ -28,8 +28,11 @@ sequenceDiagram
     O->>J: spawn Job
     O-)J: get_atom
     J->>J: JobController::initialize(job)
+    participant P as process_manager_actor
+    J-)P: Request unit on first dispatch
     create participant U as simulation_unit_actor
-    J->>U: spawn SimulationUnit<br/>on first dispatch
+    P->>U: spawn SimulationUnit
+    P-->>J: Rank and unit handle
     U->>U: Construct TaskExecutor once
 
     loop Tasks assigned to this unit
