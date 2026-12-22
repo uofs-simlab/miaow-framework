@@ -74,7 +74,7 @@ int main(int argc, char* argv[]) {
         // Prepare one unit and one complete model run per parameter set
         miaow::Job job;
         for (const std::string& config_file : config_files) {
-            const miaow::SimulationUnitId unit =
+            const miaow::UnitHandle unit =
                 job.add_unit(std::filesystem::path(config_file).stem().string(),
                              bmi_subprocess);
             job.add_task(unit, "run", config_file);

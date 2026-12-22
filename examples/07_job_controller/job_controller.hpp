@@ -68,12 +68,11 @@ class IterationJobController final : public miaow::JobController {
           maximum_iterations_{maximum_iterations} {}
 
     void initialize(miaow::Job& job) override {
-        unit_id_ = job.add_unit("iteration", task_executor_id_);
-        const miaow::TaskId iteration = job.add_task(unit_id_, "iterate");
-        job.request_output(iteration);
+        const miaow::UnitHandle unit = job.add_unit("iteration", task_executor_id_);
+        job.add_task(unit, "iterate").request_output();
     }
 
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
         // Fail the job if a unit becomes unavailable
         if (!failed_units.empty()) {
@@ -81,8 +80,8 @@ class IterationJobController final : public miaow::JobController {
             return;
         }
 
-        const miaow::TaskId task_id = completed_task_ids.back();
-        const miaow::TaskRecord& result = *job.record(task_id);
+        const miaow::TaskHandle& completed_task = completed_tasks.back();
+        const miaow::TaskRecord& result = *job.record(completed_task);
 
         // If the last task failed, stop generating new tasks
         if (result.status_ != miaow::TaskStatus::succeeded) {
@@ -90,7 +89,7 @@ class IterationJobController final : public miaow::JobController {
         }
 
         // Save each estimate for the caller and inspect its residual before scheduling.
-        iterations_.push_back(job.output(task_id));
+        iterations_.push_back(job.output(completed_task));
         const caf::config_value::dictionary* output =
             caf::get_if<caf::config_value::dictionary>(&iterations_.back());
         if (output == nullptr) {
@@ -115,8 +114,7 @@ class IterationJobController final : public miaow::JobController {
         }
 
         // Otherwise, request another iteration using the unit's retained estimate
-        const miaow::TaskId iteration = job.add_task(unit_id_, "iterate");
-        job.request_output(iteration);
+        job.add_task(completed_task.unit(), "iterate").request_output();
     }
 
     caf::config_value finalize() override {
@@ -125,7 +123,6 @@ class IterationJobController final : public miaow::JobController {
 
   private:
     miaow::TaskExecutorId task_executor_id_;
-    miaow::SimulationUnitId unit_id_{0};
     double residual_tolerance_;
     std::size_t maximum_iterations_;
     caf::config_value::list iterations_;

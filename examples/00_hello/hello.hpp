@@ -88,8 +88,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
     // Each greeting gets its own unit; all JSON defaults have already been resolved
     miaow::Job job;
     for (const GreetingInput& input : inputs) {
-        const miaow::SimulationUnitId unit =
-            job.add_unit(input.feature_id, input.executor_id);
+        const miaow::UnitHandle unit = job.add_unit(input.feature_id, input.executor_id);
 
         // Pass a supplied message, or let the executor report that it is missing
         if (input.message) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <vector>
 
 #include "miaow.hpp"
 
@@ -20,19 +21,19 @@ class TaskOutputObserver final : public JobController {
         controller_->initialize(job);
     }
 
-    void callback(Job& job, std::span<const TaskId> completed,
+    void callback(Job& job, std::span<const TaskHandle> completed,
                   std::span<const UnitFailure> failures) override {
-        for (TaskId id : completed) {
-            if (job.task(id).deliver_output_to_job_) {
-                outputs_.try_emplace(id);
+        for (const TaskHandle& task : completed) {
+            if (job.task(task).deliver_output_to_job_) {
+                requested_.push_back(task);
             }
         }
         controller_->callback(job, completed, failures);
     }
 
     caf::config_value finalize() override {
-        for (auto& [id, value] : outputs_) {
-            value = job_->output(id);
+        for (const TaskHandle& task : requested_) {
+            outputs_[task.id()] = job_->output(task);
         }
         return controller_->finalize();
     }
@@ -40,6 +41,7 @@ class TaskOutputObserver final : public JobController {
   private:
     std::unique_ptr<JobController> controller_;
     std::map<TaskId, caf::config_value>& outputs_;
+    std::vector<TaskHandle> requested_;
     Job* job_{nullptr};
 };
 

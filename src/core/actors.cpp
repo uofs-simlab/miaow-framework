@@ -18,6 +18,19 @@ namespace miaow {
 
 namespace {
 
+// A CAF actor can resume on a different thread for each controller call.
+class ControllerScope {
+  public:
+    explicit ControllerScope(const core::TaskGraph& graph)
+        : previous_(std::exchange(core::TaskGraph::active_controller_, &graph)) {}
+    ~ControllerScope() {
+        core::TaskGraph::active_controller_ = previous_;
+    }
+
+  private:
+    const core::TaskGraph* previous_;
+};
+
 bool is_receiver_down_or_broken_promise(const caf::error& error) {
     return error == caf::sec::request_receiver_down || error == caf::sec::broken_promise;
 }
@@ -45,11 +58,11 @@ void Job::shutdown_units() {
 
 // Prepare tasks appended by the caller or controller before dispatch
 void Job::prepare_tasks(std::size_t first_task_index) {
-    if (first_task_index >= tasks_.size()) {
+    if (first_task_index >= graph_->tasks_.size()) {
         return;
     }
     const bool needs_dependency_failure_check = needs_dependency_failure_check_;
-    for (std::size_t index = first_task_index; index < tasks_.size(); ++index) {
+    for (std::size_t index = first_task_index; index < graph_->tasks_.size(); ++index) {
         if (!record_dependency_failure(index)) {
             pending_task_indices_.push_back(index);
         }
@@ -60,6 +73,7 @@ void Job::prepare_tasks(std::size_t first_task_index) {
 }
 
 void Job::fail(std::string reason) {
+    require_access();
     if (!self_) {
         throw std::logic_error("Job::fail requires a running controller hook");
     }
@@ -100,8 +114,8 @@ void Job::finish_job() {
             caf::config_value output = job_controller_->finalize();
             const std::chrono::duration<double> run_time =
                 std::chrono::steady_clock::now() - job_start_time_;
-            JobRecord record{job_id_, std::move(task_records_), std::move(task_timings_),
-                             run_time, std::move(output)};
+            JobRecord record{job_id_, std::move(graph_->task_records_),
+                             std::move(graph_->task_timings_), run_time, std::move(output)};
             if (!run_directory_.empty()) {
                 write_job_record(record);
             }
@@ -131,14 +145,14 @@ void Job::begin_job_error_shutdown(std::string error_message) {
 
 // Record each task once, including queued tasks invalidated by unit loss or a deadline
 void Job::record_task(std::size_t task_index, TaskResult task_result) {
-    if (task_records_.at(task_index)) {
+    if (graph_->task_records_.at(task_index)) {
         return;
     }
 
     // Once this consumer succeeds or fails, it cannot issue another fetch. If it
     // held the last reference to an explicitly released value, the producer can
     // erase its snapshot even when the consumer failed before execution.
-    for (const auto& [argument, producer] : tasks_[task_index].output_references_) {
+    for (const auto& [argument, producer] : graph_->tasks_[task_index].output_references_) {
         const auto found = unfinished_output_references_.find(producer);
         if (--found->second == 0) {
             unfinished_output_references_.erase(found);
@@ -147,7 +161,7 @@ void Job::record_task(std::size_t task_index, TaskResult task_result) {
             }
         }
     }
-    TaskTiming& timing = task_timings_[task_index];
+    TaskTiming& timing = graph_->task_timings_[task_index];
     const auto offset = [this](std::chrono::steady_clock::time_point time) {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(time - job_start_time_)
             .count();
@@ -157,18 +171,20 @@ void Job::record_task(std::size_t task_index, TaskResult task_result) {
         timing.execution_start_offset_ns_ = offset(task_result.execution_start_);
         timing.execution_end_offset_ns_ = offset(task_result.execution_end_);
     }
-    if (tasks_[task_index].deliver_output_to_job_) {
+    if (graph_->tasks_[task_index].deliver_output_to_job_) {
         collected_outputs_.emplace(task_index, std::move(task_result.output_));
     }
-    task_records_[task_index] = std::move(task_result.record_);
-    unprocessed_finished_task_ids_.push_back(static_cast<TaskId>(task_index));
-    if (task_records_[task_index]->status_ == TaskStatus::failed) {
+    graph_->task_records_[task_index] = std::move(task_result.record_);
+    completed_tasks_.push_back(
+        TaskHandle{UnitHandle{graph_, graph_->tasks_[task_index].unit_id_}, task_index});
+    if (graph_->task_records_[task_index]->status_ == TaskStatus::failed) {
         needs_dependency_failure_check_ = true;
     }
 }
 
 void Job::release_producer_output(TaskId producer) {
-    const caf::actor& actor = units_[tasks_[producer].unit_id_].simulation_unit_actor_;
+    const caf::actor& actor =
+        units_[graph_->tasks_[producer].unit_id_].simulation_unit_actor_;
     if (actor) {
         self_->mail(core::release_output_atom_v, producer).send(actor);
     }
@@ -176,8 +192,8 @@ void Job::release_producer_output(TaskId producer) {
 
 // Record blocked tasks in submission order to propagate dependency failures
 bool Job::record_dependency_failure(std::size_t task_index) {
-    for (TaskId dependency : tasks_[task_index].dependencies_) {
-        const std::optional<TaskRecord>& result = task_records_[dependency];
+    for (TaskId dependency : graph_->tasks_[task_index].dependencies_) {
+        const std::optional<TaskRecord>& result = graph_->task_records_[dependency];
         if (result && result->status_ == TaskStatus::failed) {
             record_task(task_index,
                         make_failed_task_result("prerequisite task " +
@@ -186,7 +202,7 @@ bool Job::record_dependency_failure(std::size_t task_index) {
             return true;
         }
     }
-    for (const auto& reference : tasks_[task_index].output_references_) {
+    for (const auto& reference : graph_->tasks_[task_index].output_references_) {
         const TaskId producer = reference.second;
         if (task_data_released_[producer]) {
             record_task(task_index, make_failed_task_result("output of task " +
@@ -200,22 +216,22 @@ bool Job::record_dependency_failure(std::size_t task_index) {
 }
 
 void Job::process_deferred_releases() {
-    std::erase_if(deferred_releases_, [this](const auto& release) {
+    std::erase_if(graph_->deferred_releases_, [this](const auto& release) {
         const auto& [producer, consumers] = release;
 
         // Release the producer's data only if it is finished and all consumers have
         // finished processing it.
-        if (!task_records_.at(producer).has_value()) {
+        if (!graph_->task_records_.at(producer).has_value()) {
             return false;
         }
 
         for (TaskId consumer : consumers) {
-            if (!task_records_.at(consumer).has_value()) {
+            if (!graph_->task_records_.at(consumer).has_value()) {
                 return false;
             }
         }
 
-        release_task_data(producer);
+        release_task_data_by_id(producer);
         return true;
     });
 }
@@ -235,23 +251,22 @@ void Job::fail_unit(std::size_t unit_index, std::string reason) {
             continue;
         }
         for (const auto& [argument, producer] :
-             tasks_[*consumer.active_task_index_].output_references_) {
-            if (tasks_[producer].unit_id_ == unit_index) {
+             graph_->tasks_[*consumer.active_task_index_].output_references_) {
+            if (graph_->tasks_[producer].unit_id_ == unit_index) {
                 self_->mail(core::missing_output_atom_v, producer)
                     .send(consumer.simulation_unit_actor_);
             }
         }
     }
 
-    pending_unit_failures_.push_back(
-        UnitFailure{static_cast<SimulationUnitId>(unit_index), reason});
+    pending_unit_failures_.push_back(UnitFailure{UnitHandle{graph_, unit_index}, reason});
     if (unit.active_task_index_) {
         record_task(*unit.active_task_index_,
                     make_failed_task_result(reason, "Unit failure"));
     }
     std::erase_if(pending_task_indices_, [this, unit_index,
                                           &reason](std::size_t task_index) {
-        if (tasks_[task_index].unit_id_ != unit_index) {
+        if (graph_->tasks_[task_index].unit_id_ != unit_index) {
             return false;
         }
         record_task(task_index, make_failed_task_result(reason, "Unit failure"));
@@ -292,17 +307,19 @@ void Job::advance() {
         const bool batch_finished =
             pending_task_indices_.empty() && active_task_count_ == 0;
         const bool has_updates =
-            !unprocessed_finished_task_ids_.empty() || !pending_unit_failures_.empty();
+            !completed_tasks_.empty() || !pending_unit_failures_.empty();
         if (!has_updates || (job_controller_->task_generation_policy() ==
                                  TaskGenerationPolicy::batch_synchronous &&
                              !batch_finished)) {
             break;
         }
         try {
-            const std::size_t first_task_index = tasks_.size();
-            job_controller_->callback(*this, unprocessed_finished_task_ids_,
-                                      pending_unit_failures_);
-            unprocessed_finished_task_ids_.clear();
+            const std::size_t first_task_index = graph_->tasks_.size();
+            {
+                const ControllerScope scope(*graph_);
+                job_controller_->callback(*this, completed_tasks_, pending_unit_failures_);
+            }
+            completed_tasks_.clear();
             pending_unit_failures_.clear();
             if (finishing_) {
                 return;
@@ -326,12 +343,12 @@ void Job::advance() {
             !units_[index].active_task_index_ &&
             std::none_of(pending_task_indices_.begin(), pending_task_indices_.end(),
                          [this, index](std::size_t task_index) {
-                             return tasks_[task_index].unit_id_ == index;
+                             return graph_->tasks_[task_index].unit_id_ == index;
                          }) &&
             std::none_of(unfinished_output_references_.begin(),
                          unfinished_output_references_.end(),
                          [this, index](const auto& entry) {
-                             return tasks_[entry.first].unit_id_ == index;
+                             return graph_->tasks_[entry.first].unit_id_ == index;
                          })) {
             shutdown_unit(index);
         }
@@ -355,12 +372,12 @@ void Job::complete_task(std::size_t unit_index, std::size_t task_index,
                         TaskResult task_result, std::optional<std::size_t> new_program_id) {
     UnitBinding& unit = units_[unit_index];
     if (finishing_ || unit.state_ == UnitState::reaping ||
-        unit.active_task_index_ != task_index || task_records_[task_index]) {
+        unit.active_task_index_ != task_index || graph_->task_records_[task_index]) {
         return;
     }
     unit.deadline_.dispose();
     if (new_program_id && task_result.record_.status_ == TaskStatus::succeeded) {
-        unit.program_ids_.emplace(tasks_[task_index].program_->instructions_,
+        unit.program_ids_.emplace(graph_->tasks_[task_index].program_->instructions_,
                                   *new_program_id);
     }
     record_task(task_index, std::move(task_result));
@@ -410,7 +427,7 @@ void Job::dispatch_tasks() {
         // Cache end() for this read-only search; obtain it anew after each erasure.
         const auto pending_end = pending_task_indices_.end();
         for (; pending != pending_end; ++pending) {
-            const Task& task = tasks_[*pending];
+            const Task& task = graph_->tasks_[*pending];
             const std::size_t unit_index = task.unit_id_;
 
             const UnitBinding& unit = units_[unit_index];
@@ -426,7 +443,7 @@ void Job::dispatch_tasks() {
             const bool prerequisites_complete =
                 std::all_of(task.dependencies_.begin(), task.dependencies_.end(),
                             [this](TaskId prerequisite) {
-                                return task_records_[prerequisite].has_value();
+                                return graph_->task_records_[prerequisite].has_value();
                             });
             if (prerequisites_complete) {
                 break;
@@ -449,7 +466,7 @@ void Job::dispatch_tasks() {
         }
 
         const std::size_t task_index = *pending;
-        const std::size_t unit_index = tasks_[task_index].unit_id_;
+        const std::size_t unit_index = graph_->tasks_[task_index].unit_id_;
 
         UnitBinding& unit = units_[unit_index];
         // Remove the selected task from the queue and occupy one task slot
@@ -495,14 +512,14 @@ void Job::dispatch_tasks() {
 }
 
 void Job::prepare_inputs(std::size_t task_index) {
-    const Task& task = tasks_[task_index];
+    const Task& task = graph_->tasks_[task_index];
     if (!multiple_processes_) {
         send_task(task_index);
         return;
     }
     std::vector<SimulationUnitId> producers;
     for (const auto& [argument, producer] : task.output_references_) {
-        const SimulationUnitId source = tasks_[producer].unit_id_;
+        const SimulationUnitId source = graph_->tasks_[producer].unit_id_;
         if (source != task.unit_id_) {
             producers.push_back(source);
         }
@@ -515,24 +532,27 @@ void Job::prepare_inputs(std::size_t task_index) {
         .request(process_manager_, caf::infinite)
         .then(
             [this, task_index](caf::pong_atom) {
-                if (!finishing_ && !task_records_[task_index]) {
+                if (!finishing_ && !graph_->task_records_[task_index]) {
                     send_task(task_index);
                 }
             },
             [this, task_index](const caf::error& error) {
-                complete_task(tasks_[task_index].unit_id_, task_index,
+                complete_task(graph_->tasks_[task_index].unit_id_, task_index,
                               make_failed_task_result(caf::to_string(error),
                                                       "Input preparation error"));
             });
 }
 
 void Job::send_task(std::size_t task_index) {
-    const Task& task = tasks_[task_index];
+    const Task& task = graph_->tasks_[task_index];
     const std::size_t unit_index = task.unit_id_;
     UnitBinding& unit = units_[unit_index];
 
     // Send producer addresses so the consumer can fetch each output from its owner.
-    Task execution_task{task.unit_id_, task.operation_, task.args_};
+    Task execution_task;
+    execution_task.unit_id_ = task.unit_id_;
+    execution_task.operation_ = task.operation_;
+    execution_task.args_ = task.args_;
     execution_task.task_output_dir_ = task.task_output_dir_;
     execution_task.program_ = task.program_;
 
@@ -550,7 +570,7 @@ void Job::send_task(std::size_t task_index) {
         // CAF cannot deserialize null placeholders in argument lists. The consumer
         // replaces this value with the producer's output before execution.
         execution_task.args_[consumer_argument_index] = false;
-        const UnitBinding& owner = units_[tasks_[producer].unit_id_];
+        const UnitBinding& owner = units_[graph_->tasks_[producer].unit_id_];
         // A timed-out native actor can still be finishing its last synchronous call.
         // An urgent shutdown will discard any new fetch queued behind that call.
         const bool available = owner.state_ == UnitState::accepting_tasks ||
@@ -559,7 +579,7 @@ void Job::send_task(std::size_t task_index) {
                             available ? owner.simulation_unit_actor_ : caf::actor{});
     }
 
-    task_timings_[task_index].dispatch_offset_ns_ =
+    graph_->task_timings_[task_index].dispatch_offset_ns_ =
         std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - job_start_time_)
             .count();
@@ -572,7 +592,7 @@ void Job::send_task(std::size_t task_index) {
                 complete_task(unit_index, task_index, std::move(result), new_program_id);
             },
             [this, unit_index, task_index](const caf::error& error) {
-                if (finishing_ || task_records_[task_index]) {
+                if (finishing_ || graph_->task_records_[task_index]) {
                     return;
                 }
                 if (error == caf::sec::request_timeout ||
@@ -786,7 +806,10 @@ caf::behavior Job::make_behavior() {
 
                 // Initialize once, then prepare caller-provided and controller-added work
                 try {
-                    job_controller_->initialize(*this);
+                    {
+                        const ControllerScope scope(*graph_);
+                        job_controller_->initialize(*this);
+                    }
                     if (pending_error_message_) {
                         return response;
                     }
@@ -828,10 +851,10 @@ caf::behavior Job::make_behavior() {
             [this](core::unit_exit_atom, SimulationUnitId unit_id,
                    const caf::error& reason) { unit_terminated(unit_id, reason); },
             [this](core::inputs_ready_atom, TaskId task_id) -> caf::result<caf::message> {
-                if (finishing_ || task_records_[task_id]) {
+                if (finishing_ || graph_->task_records_[task_id]) {
                     return caf::sec::request_receiver_down;
                 }
-                UnitBinding& unit = units_[tasks_[task_id].unit_id_];
+                UnitBinding& unit = units_[graph_->tasks_[task_id].unit_id_];
                 unit.deadline_ = self_->mail(core::task_timeout_atom_v, task_id)
                                      .delay(runtime_options_.task_request_timeout_)
                                      .send(self_);
@@ -839,14 +862,14 @@ caf::behavior Job::make_behavior() {
                     .delegate(unit.simulation_unit_actor_);
             },
             [this](core::task_finished_atom, TaskId task_id) {
-                UnitBinding& unit = units_[tasks_[task_id].unit_id_];
+                UnitBinding& unit = units_[graph_->tasks_[task_id].unit_id_];
                 if (unit.active_task_index_ == task_id) {
                     unit.deadline_.dispose();
                 }
             },
             [this](core::task_timeout_atom, TaskId task_id) {
                 // The timer can already be in the mailbox when execution finishes.
-                const SimulationUnitId unit_id = tasks_[task_id].unit_id_;
+                const SimulationUnitId unit_id = graph_->tasks_[task_id].unit_id_;
                 const UnitBinding& unit = units_[unit_id];
                 if (unit.active_task_index_ == task_id && unit.deadline_) {
                     shutdown_unit(unit_id, "request_timeout");
@@ -857,8 +880,9 @@ caf::behavior Job::make_behavior() {
                 if (finishing_) {
                     return;
                 }
-                for (std::size_t task_index = 0; task_index < tasks_.size(); ++task_index) {
-                    if (!task_records_[task_index]) {
+                for (std::size_t task_index = 0; task_index < graph_->tasks_.size();
+                     ++task_index) {
+                    if (!graph_->task_records_[task_index]) {
                         record_task(task_index,
                                     make_failed_task_result(
                                         "configured job timeout expired", "Job timeout"));

@@ -89,10 +89,10 @@ int main(int argc, char* argv[]) {
                                 miaow::TaskExecutorId consumer, miaow::ProcessRank from,
                                 miaow::ProcessRank to) {
         miaow::Job job;
-        const miaow::SimulationUnitId source = job.add_unit("source", producer, from);
-        const miaow::SimulationUnitId receiver = job.add_unit("receiver", consumer, to);
-        const miaow::TaskId id = job.add_task(source, "produce");
-        job.add_task(receiver, "consume", miaow::output_of(id));
+        const miaow::UnitHandle source = job.add_unit("source", producer, from);
+        const miaow::UnitHandle receiver = job.add_unit("receiver", consumer, to);
+        const miaow::TaskHandle producer_task = job.add_task(source, "produce");
+        job.add_task(receiver, "consume", producer_task.output());
         miaow::JobHandle handle = runtime.submit(job);
         return miaow::all_tasks_succeeded(handle.get());
     };
@@ -110,13 +110,13 @@ int main(int argc, char* argv[]) {
 
         // Run on another rank without starting a subprocess.
         miaow::Job job;
-        const miaow::SimulationUnitId unit = job.add_unit("remote", coupling, 1);
-        const miaow::TaskId initialized =
+        const miaow::UnitHandle unit = job.add_unit("remote", coupling, 1);
+        const miaow::TaskHandle initialized =
             job.add_task(unit, "initialize",
                          std::filesystem::absolute("data/configs/heat.txt").string());
         const miaow::BmiProgram program = miaow::cache_on_first_use({miaow::BmiUpdate{}});
-        const miaow::TaskId first = job.add_task(unit, initialized, program);
-        const miaow::TaskId second = job.add_task(unit, first, program);
+        const miaow::TaskHandle first = job.add_task(unit, initialized, program);
+        const miaow::TaskHandle second = job.add_task(unit, first, program);
         job.add_task(unit, second, "finalize");
         miaow::JobHandle handle = runtime.submit(job);
         return miaow::all_tasks_succeeded(handle.get()) ? 0 : 1;
