@@ -59,7 +59,7 @@ class BmiTaskExecutor : public TaskExecutor {
     caf::result<TaskResult> execute(const Task& task) override;
 
   protected:
-    using ModelFactory = std::function<std::unique_ptr<bmi_api::Bmi>(const Task&)>;
+    using ModelFactory = std::function<std::unique_ptr<bmi_api::Bmi>()>;
 
     /// Store a factory invoked only for initialization or a complete run
     explicit BmiTaskExecutor(ModelFactory model_factory);
@@ -98,8 +98,7 @@ class StaticBmiTaskExecutor : public BmiTaskExecutor {
     template <class... ModelConstructorArgs>
         requires std::constructible_from<BmiModelType, const ModelConstructorArgs&...>
     explicit StaticBmiTaskExecutor(ModelConstructorArgs... model_constructor_args)
-        : BmiTaskExecutor{[... args = std::move(model_constructor_args)](
-                              const Task&) -> std::unique_ptr<bmi_api::Bmi> {
+        : BmiTaskExecutor{[... args = std::move(model_constructor_args)] {
               return std::make_unique<BmiModelType>(args...);
           }} {}
 };
@@ -109,12 +108,12 @@ class StaticBmiTaskExecutor : public BmiTaskExecutor {
  *
  * Individual operations retain an initialized C++ or Fortran model and its plugin in
  * the current process. Complete `run` tasks use a fresh model. The bundled subprocess
- * executable hosts this executor through `TaskExecutorRegistry::add_subprocess()`.
+ * executable hosts this executor through `TaskExecutorRegistry::add_bmi_subprocess()`.
  */
 class DynamicBmiTaskExecutor : public BmiTaskExecutor {
   public:
-    /// Construct a dynamic BMI task executor
-    DynamicBmiTaskExecutor();
+    /// Load this plugin when a task initializes a model or starts a complete run.
+    DynamicBmiTaskExecutor(DynamicBmiBackend backend, std::string plugin_path);
 };
 
 } // namespace miaow
