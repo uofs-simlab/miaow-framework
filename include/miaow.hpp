@@ -555,9 +555,11 @@ class TaskExecutorRegistry {
 
     /// Register the bundled BMI worker with one plugin per executor registration.
     /// Each unit starts its own child using the same scheduler options as add_subprocess().
+    /// An empty worker path selects the configured build or installation executable.
     TaskExecutorId add_bmi_subprocess(DynamicBmiBackend backend, std::string plugin_path,
                                       std::string scheduler_policy = "sharing",
-                                      std::size_t scheduler_threads = 1);
+                                      std::size_t scheduler_threads = 1,
+                                      std::string worker_path = {});
 
     /**
      * @brief Return true when no task executors have been registered.

@@ -610,7 +610,7 @@ The MIAOW package locates the required CAF components and `nlohmann/json <https:
 
 .. note::
 
-   Configure ``CMAKE_INSTALL_PREFIX`` before building so ``bmi_subprocess_executable_path()`` can locate the installed worker. Changing only ``cmake --install build --prefix <path>`` does not update this lookup. If you relocate the installation, reconfigure and rebuild MIAOW so ``TaskExecutorRegistry::add_bmi_subprocess()`` can locate the bundled worker.
+   Configure ``CMAKE_INSTALL_PREFIX`` before building so ``bmi_subprocess_executable_path()`` can locate the installed worker. Changing only ``cmake --install build --prefix <path>`` does not update this lookup. For a relocated installation, supply the installed executable path as the last argument to ``registry.add_bmi_subprocess(backend, plugin_path, scheduler_policy, scheduler_threads, worker_path)``.
 
 .. _build-options:
 
