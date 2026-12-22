@@ -21,7 +21,6 @@
 #include <exception>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <numbers>
 #include <optional>
 #include <random>
@@ -369,13 +368,9 @@ int main(int argc, char* argv[]) {
         for (const auto& [policy, name] :
              {std::pair{miaow::TaskGenerationPolicy::batch_synchronous, "synchronous"},
               std::pair{miaow::TaskGenerationPolicy::asynchronous, "asynchronous"}}) {
-            // Create independent optimizer state; runtime initializes it at job start
-            std::unique_ptr<ParticleSwarmController> controller =
-                std::make_unique<ParticleSwarmController>(objective, policy);
-
-            // Prepare a job with its controller
+            // Give each policy its own optimizer state at job start
             miaow::Job job;
-            job.set_controller(std::move(controller));
+            job.set_controller<ParticleSwarmController>(objective, policy);
 
             // Submit the job
             miaow::JobHandle job_handle = runtime.submit(job);

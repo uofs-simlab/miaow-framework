@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstddef>
 #include <exception>
-#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -146,9 +145,8 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
 
     // Runtime initializes the controller before dispatching its first task
     miaow::Job job;
-    job.set_controller(std::make_unique<IterationJobController>(heron_iteration,
-                                                                residual_tolerance,
-                                                                maximum_iterations));
+    job.set_controller<IterationJobController>(heron_iteration, residual_tolerance,
+                                               maximum_iterations);
 
     return job;
 }
