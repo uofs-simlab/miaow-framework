@@ -282,9 +282,13 @@ std::string bmi_subprocess_executable_path() {
 TaskExecutorId TaskExecutorRegistry::add_bmi_subprocess(DynamicBmiBackend backend,
                                                         std::string plugin_path,
                                                         std::string scheduler_policy,
-                                                        std::size_t scheduler_threads) {
+                                                        std::size_t scheduler_threads,
+                                                        std::string worker_path) {
+    if (worker_path.empty()) {
+        worker_path = bmi_subprocess_executable_path();
+    }
     return register_subprocess(
-        {bmi_subprocess_executable_path(),
+        {std::move(worker_path),
          std::move(scheduler_policy),
          scheduler_threads,
          {backend == DynamicBmiBackend::cpp ? "cpp" : "fortran", std::move(plugin_path)}});

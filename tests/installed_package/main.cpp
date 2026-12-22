@@ -1,11 +1,13 @@
 #include <iostream>
 #include <utility>
 
-#include "miaow.hpp"
+#include "miaow_bmi.hpp"
 
 int main(int, char* argv[]) {
     miaow::TaskExecutorRegistry registry;
-    const miaow::TaskExecutorId executor = registry.add_subprocess(argv[1]);
+    const miaow::TaskExecutorId executor =
+        registry.add_bmi_subprocess(miaow::DynamicBmiBackend::cpp, "unused", "sharing", 1,
+                                    argv[1]);
     miaow::Job job;
     const miaow::SimulationUnitId unit = job.add_unit("installed_worker", executor);
 
