@@ -339,16 +339,32 @@ void Job::advance() {
     dispatch_tasks();
 }
 
+// A unit runs one task at a time. Only a successful first use confirms the ID.
+std::optional<std::size_t> Job::UnitBinding::prepare_program(Task& task) const {
+    const auto found = program_ids_.find(task.program_->instructions_);
+    if (found != program_ids_.end()) {
+        task.program_id_ = found->second;
+        task.program_.reset();
+        return std::nullopt;
+    }
+    task.program_id_ = program_ids_.size();
+    return task.program_id_;
+}
+
 void Job::complete_task(std::size_t unit_index, std::size_t task_index,
-                        TaskResult task_result) {
+                        TaskResult task_result, std::optional<std::size_t> new_program_id) {
     UnitBinding& unit = units_[unit_index];
     if (finishing_ || unit.state_ == UnitState::reaping ||
         unit.active_task_index_ != task_index || task_records_[task_index]) {
         return;
     }
     unit.deadline_.dispose();
+    if (new_program_id && task_result.record_.status_ == TaskStatus::succeeded) {
+        unit.program_ids_.emplace(tasks_[task_index].program_->instructions_,
+                                  *new_program_id);
+    }
     record_task(task_index, std::move(task_result));
-    units_[unit_index].active_task_index_.reset();
+    unit.active_task_index_.reset();
     --active_task_count_;
     // Share the freed capacity before advance() can request another slot.
     return_worker_slot();
@@ -513,28 +529,22 @@ void Job::prepare_inputs(std::size_t task_index) {
 void Job::send_task(std::size_t task_index) {
     const Task& task = tasks_[task_index];
     const std::size_t unit_index = task.unit_id_;
+    UnitBinding& unit = units_[unit_index];
 
     // Send producer addresses so the consumer can fetch each output from its owner.
     Task execution_task{task.unit_id_, task.operation_, task.args_};
     execution_task.task_output_dir_ = task.task_output_dir_;
     execution_task.program_ = task.program_;
-    UnitBinding& unit = units_[unit_index];
-    const std::size_t new_program_id = unit.program_ids_.size();
-    std::shared_ptr<const std::vector<BmiInstruction>> new_program;
+
+    // Only actors in different processes need to transmit the instructions.
+    std::optional<std::size_t> new_program_id;
     if (task.operation_ == "finalize") {
         unit.program_ids_.clear();
     } else if (task.program_ && task.program_->cache_on_first_use_ &&
                unit.simulation_unit_actor_.node() != self_->node()) {
-        const auto& instructions = task.program_->instructions_;
-        const auto found = unit.program_ids_.find(instructions);
-        if (found == unit.program_ids_.end()) {
-            new_program = instructions;
-            execution_task.program_id_ = new_program_id;
-        } else {
-            execution_task.program_id_ = found->second;
-            execution_task.program_.reset();
-        }
+        new_program_id = unit.prepare_program(execution_task);
     }
+
     std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
     for (const auto& [consumer_argument_index, producer] : task.output_references_) {
         // CAF cannot deserialize null placeholders in argument lists. The consumer
@@ -556,14 +566,10 @@ void Job::send_task(std::size_t task_index) {
     self_
         ->mail(caf::get_atom_v, static_cast<TaskId>(task_index), std::move(execution_task),
                std::move(inputs), task.deliver_output_to_job_)
-        .request(units_[unit_index].simulation_unit_actor_, caf::infinite)
+        .request(unit.simulation_unit_actor_, caf::infinite)
         .then(
-            [this, unit_index, task_index, new_program, new_program_id](TaskResult result) {
-                if (new_program && result.record_.status_ == TaskStatus::succeeded) {
-                    auto& ids = units_[unit_index].program_ids_;
-                    ids.emplace(new_program, new_program_id);
-                }
-                complete_task(unit_index, task_index, std::move(result));
+            [this, unit_index, task_index, new_program_id](TaskResult result) {
+                complete_task(unit_index, task_index, std::move(result), new_program_id);
             },
             [this, unit_index, task_index](const caf::error& error) {
                 if (finishing_ || task_records_[task_index]) {

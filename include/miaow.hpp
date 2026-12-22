@@ -118,7 +118,7 @@ struct Task {
     /// from the execution node.
     std::vector<caf::config_value> args_;
 
-    /// BMI instructions, omitted on repeat requests to a caching subprocess.
+    /// BMI instructions, omitted when the receiving unit has cached them.
     std::optional<BmiProgram> program_;
 
     /// Earlier task IDs in this job that must all succeed before dispatch
@@ -190,7 +190,7 @@ struct Task {
     friend class BmiTaskExecutor;
     template <class Inspector> friend bool inspect(Inspector&, Task&);
 
-    // Subprocess-local key sent with the first program and each reuse.
+    // Unit-local key sent with the first program and each reuse.
     std::optional<std::size_t> program_id_;
 
     template <class... Args> void append_arguments(Args... args) {
@@ -919,7 +919,8 @@ class Job {
     bool record_dependency_failure(std::size_t task_index);
     void process_deferred_releases();
     void complete_task(std::size_t unit_index, std::size_t task_index,
-                       TaskResult task_result);
+                       TaskResult task_result,
+                       std::optional<std::size_t> new_program_id = std::nullopt);
     void return_worker_slot();
     void dispatch_tasks();
     void prepare_inputs(std::size_t task_index);
@@ -958,8 +959,12 @@ class Job {
         std::optional<std::size_t> active_task_index_;
         UnitState state_{UnitState::accepting_tasks};
         caf::disposable deadline_;
+
+        // Retain instruction identities independently of task output lifetimes.
         std::unordered_map<std::shared_ptr<const std::vector<BmiInstruction>>, std::size_t>
             program_ids_{};
+
+        std::optional<std::size_t> prepare_program(Task& task) const;
     };
 
     // Bindings retain identity after execution resources are released
