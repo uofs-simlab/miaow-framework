@@ -136,7 +136,7 @@ A ``miaow::BmiProgram`` holds an immutable list of typed instructions. A single 
 
 ``BmiInput{0}`` selects the entire first input. ``BmiInput{0, offset, count}`` selects a contiguous slice starting at a zero-based offset. Omitting the count selects the remaining elements. A setter can also take a literal numeric vector. Both forms use the same native conversions as individual BMI tasks.
 
-``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, build a ``std::vector<miaow::BmiInstruction>`` in a C++ loop, then pass it to ``miaow::BmiProgram{std::move(instructions)}``.
+``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, build a local ``std::vector<miaow::BmiInstruction>`` in a loop. A function returning ``miaow::BmiProgram`` can use ``return instructions;`` to move the vector into the program. Passing a named vector to ``cache_on_first_use()`` copies its instructions unless you pass ``std::move(instructions)``.
 
 A failed instruction stops execution. Earlier model changes remain applied, and the model then permits only finalization. Initialization and finalization are separate tasks.
 

@@ -64,7 +64,7 @@ class BmiProgram {
     BmiProgram(std::initializer_list<BmiInstruction> instructions)
         : BmiProgram(std::vector<BmiInstruction>(instructions)) {}
 
-    explicit BmiProgram(std::vector<BmiInstruction> instructions = {})
+    BmiProgram(std::vector<BmiInstruction> instructions = {})
         : instructions_(std::make_shared<const std::vector<BmiInstruction>>(
               std::move(instructions))) {}
 
@@ -92,7 +92,7 @@ template <class Inspector> bool inspect(Inspector& f, BmiProgram& program) {
         return program.instructions();
     };
     auto set = [&](std::vector<BmiInstruction> instructions) {
-        program = BmiProgram{std::move(instructions)};
+        program = std::move(instructions);
     };
     return f.object(program).fields(f.field("instructions", get, set));
 }
