@@ -70,7 +70,7 @@ class TwoJobsController final : public miaow::WorkflowController {
                                         duration_ms(random));
             }
             // Submit asynchronously so neither job has to wait for the other to finish
-            const miaow::WorkflowChildId child_id = workflow.submit_job(std::move(job));
+            const miaow::WorkflowChildId child_id = workflow.submit(job);
             std::printf("Workflow: submitted job %s as child %llu\n", label.c_str(),
                         static_cast<unsigned long long>(child_id));
             std::fflush(stdout);

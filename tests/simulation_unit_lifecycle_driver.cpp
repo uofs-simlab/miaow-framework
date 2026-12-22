@@ -22,7 +22,7 @@ int main(int argc, char* argv[]) {
                                                    runtime_options.output_root_);
         miaow::Runtime runtime(registry, runtime_options);
 
-        miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle job_handle = runtime.submit(job);
         const miaow::JobRecord record = job_handle.get();
 
         miaow::print_job_summary(record);

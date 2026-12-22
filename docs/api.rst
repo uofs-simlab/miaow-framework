@@ -83,7 +83,7 @@ Runtime orchestration
 Workflow orchestration
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Use ``Runtime::submit_job()`` to run a standalone job. ``Runtime::submit_workflow()`` adds an optional controller layer that can submit jobs or nested workflows and receive their results.
+Pass a job to ``Runtime::submit()`` for a standalone run or a ``std::unique_ptr`` to a workflow controller for a workflow. Submission transfers ownership to the runtime.
 
 .. doxygenclass:: miaow::Workflow
    :members:

@@ -85,7 +85,7 @@ int main(int argc, char* argv[]) {
         std::cout << "Submitting " << config_files.size() << " FUSE tasks to MIAOW...\n\n";
 
         // Submit the job
-        miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle job_handle = runtime.submit(job);
 
         // Wait for completion and retrieve the job record
         const miaow::JobRecord job_record = job_handle.get();

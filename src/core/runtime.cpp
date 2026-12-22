@@ -388,7 +388,7 @@ void Job::validate_for_submission() const {
     }
 }
 
-JobHandle Runtime::submit_job(Job job) const {
+JobHandle Runtime::submit(Job& job) const {
     job.validate_for_submission();
     const JobId job_id = next_job_id_.fetch_add(1, std::memory_order_relaxed);
 
@@ -409,8 +409,7 @@ JobHandle Runtime::submit_job(Job job) const {
     return handle;
 }
 
-WorkflowHandle
-Runtime::submit_workflow(std::unique_ptr<WorkflowController> controller) const {
+WorkflowHandle Runtime::submit(std::unique_ptr<WorkflowController>&& controller) const {
     if (!controller) {
         throw std::invalid_argument("Runtime requires a non-null WorkflowController");
     }

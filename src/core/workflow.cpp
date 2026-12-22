@@ -49,12 +49,12 @@ WorkflowChildId Workflow::submit_child(std::shared_ptr<Submission> submission) {
     return child_id;
 }
 
-WorkflowChildId Workflow::submit_job(Job job) {
+WorkflowChildId Workflow::submit(Job& job) {
     job.validate_for_submission();
     return submit_child<JobRecord>(std::make_shared<Job>(std::move(job)));
 }
 
-WorkflowChildId Workflow::submit_workflow(std::unique_ptr<WorkflowController> controller) {
+WorkflowChildId Workflow::submit(std::unique_ptr<WorkflowController>&& controller) {
     if (!controller) {
         throw std::invalid_argument("Workflow requires a non-null WorkflowController");
     }

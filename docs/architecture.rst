@@ -6,7 +6,7 @@ MIAOW's actor hierarchy draws on the design that `Klenk and Spiteri (2024) <http
 Orchestration model
 -------------------
 
-A ``Job`` groups simulation units, tasks to execute on them, and a controller that can add work in response to results. An application can submit a job directly with ``Runtime::submit_job()``.
+A ``Job`` groups simulation units, tasks to execute on them, and a controller that can add work in response to results. An application can submit a job directly with ``Runtime::submit()``.
 
 Workflows are optional layers of coordination above jobs. A ``Workflow`` can submit jobs and use their results to decide what to run next. It can also submit other workflows, allowing multiple levels of coordination within the same runtime.
 
@@ -23,13 +23,13 @@ A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process
 Workflow execution
 ------------------
 
-Submit a controller with ``Runtime::submit_workflow()`` and use the returned ``WorkflowHandle`` to retrieve a ``WorkflowRecord`` or observe an exception. The record contains the controller's final ``caf::config_value`` in ``output_`` and elapsed seconds in ``run_time_``. The controller submits child jobs or workflows, processes their results, and can submit further children in response.
+Submit a controller with ``Runtime::submit()`` and use the returned ``WorkflowHandle`` to retrieve a ``WorkflowRecord`` or observe an exception. The record contains the controller's final ``caf::config_value`` in ``output_`` and elapsed seconds in ``run_time_``. The controller submits child jobs or workflows, processes their results, and can submit further children in response.
 
 Workflow timing uses ``std::chrono::steady_clock`` from workflow actor startup through controller finalization, including child execution, resource waits, and callbacks. It excludes delivery of the final record to the submitter.
 
 The workflow actor calls these controller methods serially.
 
-- ``initialize(Workflow&)`` submits the initial children using ``submit_job()`` or ``submit_workflow()``. Each call returns a ``WorkflowChildId`` immediately, identifying a direct child job or workflow within that parent workflow. Both kinds of child share the parent's ID sequence, which is independent of the runtime-wide ``JobId`` assigned to each job. The controller can use the ID to associate each completion with its submitted child.
+- ``initialize(Workflow&)`` submits the initial children using ``submit()``. Each call returns a ``WorkflowChildId`` immediately, identifying a direct child job or workflow within that parent workflow. Both kinds of child share the parent's ID sequence, which is independent of the runtime-wide ``JobId`` assigned to each job. The controller can use the ID to associate each completion with its submitted child.
 - ``callback(Workflow&, WorkflowChildId, const JobResult&)`` receives a completed job. The overload taking ``const WorkflowResult&`` receives a completed workflow. The controller can submit more children from either callback. Result references are borrowed for the duration of the callback.
 - ``finalize()`` returns the workflow's structured output once all children have finished and the last call to ``initialize()`` or ``callback()`` has returned. A workflow with no children finalizes after initialization. The default returns a null ``caf::config_value``.
 
@@ -59,7 +59,7 @@ For example, with an executor registered as ``executor`` that accepts an operati
    job.add_task(a, "increment", 2);
    job.add_task(b, "increment", 1);
    job.add_task(a, "increment", 3);
-   miaow::JobHandle result = runtime.submit_job(std::move(job));
+   miaow::JobHandle result = runtime.submit(job);
 
 .. _task-execution:
 

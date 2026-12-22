@@ -34,7 +34,7 @@ Register the concrete C++ model type, declare a unit, and add its run operation:
    job.add_task(unit, "run", heat_config);
 
    // Submit the job
-   miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+   miaow::JobHandle job_handle = runtime.submit(job);
 
    // Wait for completion and retrieve the job record
    const miaow::JobRecord record = job_handle.get();
@@ -148,7 +148,7 @@ Register a backend and shared library once per plugin. Each unit creates its own
    job.add_task(unit, "run", init_config, tolerance_seconds);
 
    // Submit the job
-   miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+   miaow::JobHandle job_handle = runtime.submit(job);
 
    // Wait for completion and retrieve the job record
    const miaow::JobRecord record = job_handle.get();

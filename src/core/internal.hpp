@@ -89,10 +89,10 @@ inline constexpr const char* subprocess_registration_host = "127.0.0.1";
 // Prefix used to identify failures from the subprocess execution path
 inline constexpr const char* subprocess_error_prefix = "Subprocess error";
 
-// Application promises for root jobs submitted through Runtime::submit_job()
+// Application promises for root jobs submitted through Runtime::submit()
 using PendingJobs = std::unordered_map<JobId, std::promise<JobRecord>>;
 
-// Application promises for root workflows submitted through Runtime::submit_workflow()
+// Application promises for root workflows submitted through Runtime::submit()
 using PendingWorkflows =
     std::unordered_map<WorkflowRequestId, std::promise<WorkflowRecord>>;
 
