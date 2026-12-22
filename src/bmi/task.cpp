@@ -300,8 +300,9 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
         // Validate model state before dispatching the selected operation
         const bool creates_model =
             task.operation_ == "run" || task.operation_ == "initialize";
+        const bool has_program = task.program_ || task.program_id_;
         const bool uses_retained_model =
-            task.operation_ == "sequence" || task.operation_ == "update_until" ||
+            has_program || task.operation_ == "update_until" ||
             task.operation_ == "update" || task.operation_ == "get_current_time" ||
             task.operation_ == "get_value" || task.operation_ == "get_value_at_indices" ||
             task.operation_ == "set_value" || task.operation_ == "finalize";
@@ -365,10 +366,9 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
             return TaskResult{TaskStatus::succeeded, {}};
         }
 
-        if (task.operation_ == "sequence") {
-            const BmiProgram& program = task.program_
-                                            ? *task.program_
-                                            : cached_programs_.at(task.program_id_.value());
+        if (has_program) {
+            const BmiProgram& program =
+                task.program_ ? *task.program_ : cached_programs_.at(*task.program_id_);
             caf::config_value::list output;
             execute_program(*model_, program, task.args_, output, instruction);
             if (task.program_ && task.program_id_) {
