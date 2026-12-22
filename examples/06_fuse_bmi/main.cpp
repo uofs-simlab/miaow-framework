@@ -19,8 +19,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <memory>
-#include <utility>
 #include <string>
 #include <vector>
 
@@ -79,7 +77,7 @@ int main(int argc, char* argv[]) {
                              bmi_subprocess);
             job.add_task(unit, "run", config_file);
         }
-        job.set_controller(std::make_unique<miaow::SingleTaskPerUnitController>());
+        job.set_controller<miaow::SingleTaskPerUnitController>();
 
         // Report the number of model runs
         std::cout << "Submitting " << config_files.size() << " FUSE tasks to MIAOW...\n\n";

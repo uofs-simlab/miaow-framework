@@ -942,6 +942,16 @@ class Job {
     /// Report a job-level error from a running controller hook
     void fail(std::string reason);
 
+    /// Construct and own a controller before submission, forwarding its arguments.
+    /// For example, `job.set_controller<miaow::SingleTaskPerUnitController>()`.
+    template <class Controller, class... Args>
+        requires std::derived_from<Controller, JobController> &&
+                 std::constructible_from<Controller, Args...>
+    void set_controller(Args&&... args) {
+        require_setup();
+        job_controller_ = std::make_unique<Controller>(std::forward<Args>(args)...);
+    }
+
     /// Transfer controller ownership to the job before submission
     void set_controller(std::unique_ptr<JobController> controller);
 
