@@ -38,7 +38,7 @@ sequenceDiagram
         U->>U: TaskExecutor::execute(task)
         U->>U: Store output under its task ID
         U-->>J: Completion and any requested output
-        J->>J: Store completion record<br/>Save completed task ID<br/>for controller callback
+        J->>J: Store completion record<br/>Save completed task handle<br/>for controller callback
         J->>J: JobController::callback()<br/>according to selected policy
     end
 

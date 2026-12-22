@@ -30,7 +30,7 @@ Register the concrete C++ model type, declare a unit, and add its run operation:
        registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
    miaow::Runtime runtime(registry);
    miaow::Job job;
-   const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
+   const miaow::UnitHandle unit = job.add_unit("heat", heat);
    job.add_task(unit, "run", heat_config);
 
    // Submit the job
@@ -50,9 +50,9 @@ Express required operation order with explicit dependencies, or submit each oper
 
 .. code-block:: cpp
 
-   const miaow::TaskId initialized = job.add_task(unit, "initialize", heat_config);
-   const miaow::TaskId updated = job.add_task(unit, initialized, "update");
-   const miaow::TaskId queried =
+   const miaow::TaskHandle initialized = job.add_task(unit, "initialize", heat_config);
+   const miaow::TaskHandle updated = job.add_task(unit, initialized, "update");
+   const miaow::TaskHandle queried =
        job.add_task(unit, updated, "get_current_time");
    job.add_task(unit, queried, "finalize");
 
@@ -71,18 +71,18 @@ The ``09_bmi_operations`` example initializes one heat model, queries its time, 
 Variable value access
 ^^^^^^^^^^^^^^^^^^^^^
 
-``job.add_task(...)`` returns a ``TaskId`` when the task is added. When the BMI executor runs ``get_value``, it places the complete variable in ``TaskResult::output_`` as a flat ``caf::config_value::list``. Scalars use one-element lists. The elements follow the model's flattened ordering and retain its units. The ``set_value`` operation copies the supplied list into the variable and produces no output on success.
+``job.add_task(...)`` returns a ``TaskHandle`` when the task is added. When the BMI executor runs ``get_value``, it places the complete variable in ``TaskResult::output_`` as a flat ``caf::config_value::list``. Scalars use one-element lists. The elements follow the model's flattened ordering and retain its units. The ``set_value`` operation copies the supplied list into the variable and produces no output on success.
 
 For ``get_value_at_indices``, pass a ``std::vector<int>`` of zero-based indices in the model's flattened ordering to ``job.add_task()``. The executor passes a pointer to the index data and the number of indices to the model's ``GetValueAtIndices()``. It places the selected elements in ``TaskResult::output_`` as a flat list in the supplied index order. For models loaded through the dynamic Fortran backend, the bundled C interoperability bridge returns BMI failure for indexed reads. Complete-variable reads remain available. Fortran models exposed through a C++ BMI wrapper use the C++ backend.
 
-For either read operation, a controller that needs the list calls ``job.request_output(id)`` before dispatch. Once the task succeeds, its completion callback can read the list with ``job.output(id)``. For example, the following requests the three selected elements for the controller.
+For either read operation, a controller that needs the list calls ``task.request_output()`` before dispatch. Once the task succeeds, its completion callback can read the list with ``job.output(task)``. For example, the following requests the three selected elements for the controller.
 
 .. code-block:: cpp
 
-   const miaow::TaskId selected = job.add_task(
+   const miaow::TaskHandle selected = job.add_task(
        unit, updated, "get_value_at_indices", variable_name,
        std::vector<int>{3, 55, 107});
-   job.request_output(selected);
+   selected.request_output();
 
 BMI metadata selects a native ``float``, ``double``, or ``int`` buffer. Setters require CAF real elements for floating-point variables and CAF integer elements for integers. Reads represent floats exactly as doubles; writes to float variables apply normal rounding. Finite values outside the float range and integers outside the native int range are rejected. NaN and infinity are preserved.
 
@@ -99,11 +99,11 @@ A ``miaow::BmiProgram`` holds an immutable list of typed instructions. A single 
        miaow::BmiSetValue{"temperature", miaow::BmiInput{0}},
        miaow::BmiUpdate{},
        miaow::BmiGetValue{"runoff"}};
-   const miaow::TaskId advanced = job.add_task(
+   const miaow::TaskHandle advanced = job.add_task(
        unit,                            // Retained model
        initialized,                     // Ordering prerequisite
        program,                         // Instructions to execute
-       miaow::output_of(temperatures));  // Input 0
+       temperatures.output());          // Input 0
 
 ``BmiInput{0}`` selects the entire first input. ``BmiInput{0, offset, count}`` selects a contiguous slice starting at a zero-based offset. Omitting the count selects the remaining elements. A setter can also take a literal numeric vector. Both forms use the same native conversions as individual BMI tasks.
 
@@ -119,13 +119,13 @@ In-process tasks share the instructions of a program automatically. For subproce
 .. code-block:: cpp
 
    const miaow::BmiProgram cached_program = miaow::cache_on_first_use(program);
-   miaow::TaskId previous = initialized;
-   for (miaow::TaskId forcing : temperature_tasks) {
+   miaow::TaskHandle previous = initialized;
+   for (const miaow::TaskHandle& forcing : temperature_tasks) {
        previous = job.add_task(
            unit,                        // Retained model
            previous,                    // Ordering prerequisite
            cached_program,              // Same program on every call
-           miaow::output_of(forcing));  // Input 0 for this call
+           forcing.output());           // Input 0 for this call
    }
 
 Each execution reads its own inputs, updates the model, and produces a fresh output. Reuse the returned program or a copy. Independently constructed programs have distinct identities, even when their instructions are identical. Finalization clears the cache. A plain program sends its instructions with each subprocess request.
@@ -144,7 +144,7 @@ Register a backend and shared library once per plugin. Each unit creates its own
            plugin_path);                      // Shared library
    miaow::Runtime runtime(registry);
    miaow::Job job;
-   const miaow::SimulationUnitId unit = job.add_unit("model", executor);
+   const miaow::UnitHandle unit = job.add_unit("model", executor);
    job.add_task(unit, "run", init_config, tolerance_seconds);
 
    // Submit the job
