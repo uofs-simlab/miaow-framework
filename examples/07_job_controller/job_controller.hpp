@@ -69,7 +69,8 @@ class IterationJobController final : public miaow::JobController {
 
     void initialize(miaow::Job& job) override {
         const miaow::UnitHandle unit = job.add_unit("iteration", task_executor_id_);
-        job.add_task(unit, "iterate").request_output();
+        const miaow::TaskHandle iteration = job.add_task(unit, "iterate");
+        iteration.request_output();
     }
 
     void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
@@ -114,7 +115,8 @@ class IterationJobController final : public miaow::JobController {
         }
 
         // Otherwise, request another iteration using the unit's retained estimate
-        job.add_task(completed_task.unit(), "iterate").request_output();
+        const miaow::TaskHandle iteration = job.add_task(completed_task.unit(), "iterate");
+        iteration.request_output();
     }
 
     caf::config_value finalize() override {
