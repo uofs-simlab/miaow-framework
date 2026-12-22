@@ -122,15 +122,22 @@ class BmiFailureController final : public miaow::JobController {
     std::shared_ptr<std::vector<ModelCalls>> calls_;
 };
 
+// Register the same C++ and Fortran plugins for all dynamic execution scenarios.
+inline miaow::TaskExecutorId register_heat(miaow::TaskExecutorRegistry& registry,
+                                           bool subprocess, bool fortran) {
+    const miaow::DynamicBmiBackend backend =
+        fortran ? miaow::DynamicBmiBackend::fortran : miaow::DynamicBmiBackend::cpp;
+    const std::string path =
+        fortran ? MIAOW_FORTRAN_HEAT_PLUGIN_PATH : MIAOW_CPP_HEAT_PLUGIN_PATH;
+    return subprocess ? registry.add_bmi_subprocess(backend, path)
+                      : registry.add<miaow::DynamicBmiTaskExecutor>(backend, path);
+}
+
 // Follow the configured operation with a complete run across all five execution paths
 inline void setup_dispatch(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
-                           const caf::config_value::dictionary& model_config,
-                           const std::string& operation) {
+                           const std::string& init_config, const std::string& operation) {
     const miaow::TaskExecutorId static_bmi =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
-    const miaow::TaskExecutorId dynamic_bmi = registry.add<miaow::DynamicBmiTaskExecutor>();
-    const miaow::TaskExecutorId subprocess_bmi =
-        registry.add_subprocess(miaow::bmi_subprocess_executable_path());
 
     const auto add_operation_pair = [&job, &operation](miaow::Task run_task) {
         // Reuse the unit's executor after either a rejected operation or a complete run
@@ -140,20 +147,17 @@ inline void setup_dispatch(miaow::Job& job, miaow::TaskExecutorRegistry& registr
         job.add_task(std::move(run_task));
     };
     const miaow::SimulationUnitId static_unit = job.add_unit("static", static_bmi);
-    add_operation_pair(miaow::Task{static_unit, "run", model_config});
+    add_operation_pair(miaow::Task{static_unit, "run", init_config});
 
     // Exercise both plugins in-process and in their unit-owned subprocesses
-    std::vector<caf::config_value::dictionary> configs(2, model_config);
-    configs[0].insert("backend", "cpp");
-    configs[0].insert("plugin_path", MIAOW_CPP_HEAT_PLUGIN_PATH);
-    configs[1].insert("backend", "fortran");
-    configs[1].insert("plugin_path", MIAOW_FORTRAN_HEAT_PLUGIN_PATH);
-    for (const miaow::TaskExecutorId executor : {dynamic_bmi, subprocess_bmi}) {
-        const std::string mode = executor == dynamic_bmi ? "in_process_" : "subprocess_";
-        for (std::size_t index = 0; index < configs.size(); ++index) {
+    for (bool subprocess : {false, true}) {
+        const std::string mode = subprocess ? "subprocess_" : "in_process_";
+        for (bool fortran : {false, true}) {
+            const miaow::TaskExecutorId executor =
+                register_heat(registry, subprocess, fortran);
             const miaow::SimulationUnitId unit =
-                job.add_unit(mode + std::to_string(index), executor);
-            add_operation_pair(miaow::Task{unit, "run", configs[index]});
+                job.add_unit(mode + (fortran ? "1" : "0"), executor);
+            add_operation_pair(miaow::Task{unit, "run", init_config});
         }
     }
 }
@@ -161,18 +165,12 @@ inline void setup_dispatch(miaow::Job& job, miaow::TaskExecutorRegistry& registr
 // Check calls made in the wrong model state: update before initialization,
 // and initialize/run while a model is already initialized
 inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
-                            const nlohmann::json& config,
-                            caf::config_value::dictionary model_config) {
+                            const nlohmann::json& config, const std::string& init_config) {
     const bool dynamic = config.at("scenario") == "dynamic_lifecycle";
     miaow::TaskExecutorId executor;
     if (dynamic) {
-        executor = config.value("subprocess", false)
-                       ? registry.add_subprocess(miaow::bmi_subprocess_executable_path())
-                       : registry.add<miaow::DynamicBmiTaskExecutor>();
-        const bool fortran = config.value("backend", "cpp") == "fortran";
-        model_config.insert("backend", fortran ? "fortran" : "cpp");
-        model_config.insert("plugin_path", fortran ? MIAOW_FORTRAN_HEAT_PLUGIN_PATH
-                                                   : MIAOW_CPP_HEAT_PLUGIN_PATH);
+        executor = register_heat(registry, config.value("subprocess", false),
+                                 config.value("backend", "cpp") == "fortran");
     } else {
         executor = registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
     }
@@ -183,12 +181,12 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
     job.add_task(unit, "update");
 
     // Start a valid session and advance its clock by one time step
-    job.add_task(unit, "initialize", model_config);
+    job.add_task(unit, "initialize", init_config);
     job.add_task(unit, "update");
 
     // Both calls must fail because the unit already has an initialized model
-    job.add_task(unit, "initialize", model_config);
-    job.add_task(unit, "run", model_config);
+    job.add_task(unit, "initialize", init_config);
+    job.add_task(unit, "run", init_config);
 
     // Rejected calls must preserve the active model and its current time
     const miaow::TaskId time_after_update = job.add_task(unit, "get_current_time");
@@ -199,7 +197,7 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
     job.add_task(unit, "update");
 
     // A fresh session starts at time zero and can be finalized normally
-    job.add_task(unit, "initialize", model_config);
+    job.add_task(unit, "initialize", init_config);
     const miaow::TaskId initial_time = job.add_task(unit, "get_current_time");
     job.request_output(initial_time);
     job.add_task(unit, "finalize");
@@ -208,8 +206,7 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
 // Fail one model call, clean up the session, and verify recovery with a fresh model
 inline void setup_recovery(miaow::Job& job, std::unique_ptr<JobController>& controller,
                            miaow::TaskExecutorRegistry& registry,
-                           const caf::config_value::dictionary& model_config,
-                           const std::string& operation) {
+                           const std::string& init_config, const std::string& operation) {
     auto calls = std::make_shared<std::vector<ModelCalls>>();
     const miaow::TaskExecutorId throwing_bmi =
         registry.add<miaow::StaticBmiTaskExecutor<ThrowingBmiHeat>>(calls, operation);
@@ -217,7 +214,7 @@ inline void setup_recovery(miaow::Job& job, std::unique_ptr<JobController>& cont
     controller = std::make_unique<BmiFailureController>(calls);
 
     // The first instance throws during initialization or the selected later call
-    job.add_task(unit, "initialize", model_config);
+    job.add_task(unit, "initialize", init_config);
     if (operation != "initialize") {
         job.add_task(unit, operation);
     }
@@ -232,7 +229,7 @@ inline void setup_recovery(miaow::Job& job, std::unique_ptr<JobController>& cont
 
     // The fresh instance must work. Leave it active so executor destruction finalizes
     // this model, without retrying finalization of the first instance.
-    job.add_task(unit, "initialize", model_config);
+    job.add_task(unit, "initialize", init_config);
     job.add_task(unit, "update");
     const miaow::TaskId time_after_recovery = job.add_task(unit, "get_current_time");
     job.request_output(time_after_recovery);
@@ -265,15 +262,12 @@ class BmiValuesController final : public miaow::JobController {
 // Transfer double snapshots into C++ and Fortran models through every execution path
 inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& controller,
                          miaow::TaskExecutorRegistry& registry,
-                         caf::config_value::dictionary model_config) {
+                         const std::string& init_config) {
     const std::string temperature = "plate_surface__temperature";
     const miaow::TaskExecutorId static_bmi =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
-    const miaow::TaskExecutorId dynamic_bmi = registry.add<miaow::DynamicBmiTaskExecutor>();
-    const miaow::TaskExecutorId subprocess_bmi =
-        registry.add_subprocess(miaow::bmi_subprocess_executable_path());
     const miaow::SimulationUnitId source = job.add_unit("static", static_bmi);
-    const miaow::TaskId initialized = job.add_task(source, "initialize", model_config);
+    const miaow::TaskId initialized = job.add_task(source, "initialize", init_config);
     caf::config_value::list field;
     for (std::size_t index = 0; index < 25; ++index) {
         field.emplace_back(0.1 * static_cast<double>(index));
@@ -291,16 +285,14 @@ inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& contro
     std::vector<miaow::TaskId> terminal_task_ids{
         job.add_task(source, wrong_size, "get_value", temperature)};
 
-    for (miaow::TaskExecutorId executor : {dynamic_bmi, subprocess_bmi}) {
-        for (const std::string backend : {"cpp", "fortran"}) {
-            const bool fortran = backend == "fortran";
-            const std::string mode = executor == dynamic_bmi ? "dynamic_" : "subprocess_";
-            const miaow::SimulationUnitId unit = job.add_unit(mode + backend, executor);
-            model_config.insert_or_assign("backend", backend);
-            model_config.insert_or_assign("plugin_path",
-                                          fortran ? MIAOW_FORTRAN_HEAT_PLUGIN_PATH
-                                                  : MIAOW_CPP_HEAT_PLUGIN_PATH);
-            const miaow::TaskId ready = job.add_task(unit, "initialize", model_config);
+    for (bool subprocess : {false, true}) {
+        const std::string mode = subprocess ? "subprocess_" : "dynamic_";
+        for (bool fortran : {false, true}) {
+            const miaow::TaskExecutorId executor =
+                register_heat(registry, subprocess, fortran);
+            const miaow::SimulationUnitId unit =
+                job.add_unit(mode + (fortran ? "fortran" : "cpp"), executor);
+            const miaow::TaskId ready = job.add_task(unit, "initialize", init_config);
             const miaow::TaskId transferred =
                 job.add_task(unit, std::vector<miaow::TaskId>{ready, snapshot}, "set_value",
                              temperature, miaow::output_of(snapshot));
@@ -325,13 +317,12 @@ inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& contro
 }
 
 inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
-                                  caf::config_value::dictionary model_config) {
-    model_config.insert("backend", "cpp");
-    model_config.insert("plugin_path", MIAOW_CPP_HEAT_PLUGIN_PATH);
+                                  const std::string& init_config) {
     const miaow::TaskExecutorId executor =
-        registry.add_subprocess(miaow::bmi_subprocess_executable_path());
+        registry.add_bmi_subprocess(miaow::DynamicBmiBackend::cpp,
+                                    MIAOW_CPP_HEAT_PLUGIN_PATH);
     const miaow::SimulationUnitId unit = job.add_unit("cpp", executor);
-    const miaow::TaskId initialized = job.add_task(unit, "initialize", model_config);
+    const miaow::TaskId initialized = job.add_task(unit, "initialize", init_config);
 
     // Write the field from an input slice, then read in the requested index order
     const std::string temperature = "plate_surface__temperature";
@@ -358,21 +349,19 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
     const std::string scenario = config.value("scenario", "dispatch");
     const std::string init_config =
         config.value("init_config", "./data/configs/config_dynamic_heat.txt");
-    caf::config_value::dictionary model_config;
-    model_config.insert("init_config", init_config);
 
     miaow::Job job;
     std::unique_ptr<JobController> controller = std::make_unique<JobController>();
     if (scenario == "values") {
-        setup_values(job, controller, registry, model_config);
+        setup_values(job, controller, registry, init_config);
     } else if (scenario == "cached_sequence") {
-        setup_cached_sequence(job, registry, model_config);
+        setup_cached_sequence(job, registry, init_config);
     } else if (scenario == "failure_recovery") {
-        setup_recovery(job, controller, registry, model_config, operation);
+        setup_recovery(job, controller, registry, init_config, operation);
     } else if (scenario == "static_lifecycle" || scenario == "dynamic_lifecycle") {
-        setup_lifecycle(job, registry, config, model_config);
+        setup_lifecycle(job, registry, config, init_config);
     } else {
-        setup_dispatch(job, registry, model_config, operation);
+        setup_dispatch(job, registry, init_config, operation);
     }
 
     if (observed_outputs) {

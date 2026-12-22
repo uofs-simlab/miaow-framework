@@ -40,6 +40,7 @@ namespace miaow {
 class Job;
 class SimulationUnit;
 class Workflow;
+enum class DynamicBmiBackend;
 
 namespace core {
 class SubprocessState;
@@ -552,6 +553,12 @@ class TaskExecutorRegistry {
                                   std::string scheduler_policy = "sharing",
                                   std::size_t scheduler_threads = 1);
 
+    /// Register the bundled BMI worker with one plugin per executor registration.
+    /// Each unit starts its own child using the same scheduler options as add_subprocess().
+    TaskExecutorId add_bmi_subprocess(DynamicBmiBackend backend, std::string plugin_path,
+                                      std::string scheduler_policy = "sharing",
+                                      std::size_t scheduler_threads = 1);
+
     /**
      * @brief Return true when no task executors have been registered.
      * @return true when the registry contains no task executors.
@@ -578,7 +585,10 @@ class TaskExecutorRegistry {
         std::string executable_;
         std::string scheduler_policy_{"sharing"};
         std::size_t scheduler_threads_{1};
+        std::vector<std::string> arguments_;
     };
+
+    TaskExecutorId register_subprocess(SubprocessRegistration registration);
 
     using Registration = std::variant<TaskExecutorFactory, SubprocessRegistration>;
 

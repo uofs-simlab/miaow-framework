@@ -14,8 +14,6 @@
 #include <type_traits>
 #include <vector>
 
-#include <caf/settings.hpp>
-
 namespace miaow {
 
 namespace {
@@ -281,6 +279,17 @@ std::string bmi_subprocess_executable_path() {
     throw std::runtime_error("bundled BMI subprocess executable was not found");
 }
 
+TaskExecutorId TaskExecutorRegistry::add_bmi_subprocess(DynamicBmiBackend backend,
+                                                        std::string plugin_path,
+                                                        std::string scheduler_policy,
+                                                        std::size_t scheduler_threads) {
+    return register_subprocess(
+        {bmi_subprocess_executable_path(),
+         std::move(scheduler_policy),
+         scheduler_threads,
+         {backend == DynamicBmiBackend::cpp ? "cpp" : "fortran", std::move(plugin_path)}});
+}
+
 BmiTaskExecutor::BmiTaskExecutor(ModelFactory model_factory)
     : model_factory_{std::move(model_factory)} {}
 
@@ -323,33 +332,18 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
                 "model must be finalized after a failed BMI call", "BMI error");
         }
 
-        // Full model run operation
-        if (task.operation_ == "run") {
-            std::unique_ptr<bmi_api::Bmi> model = model_factory_(task);
-            const auto& values = caf::get<caf::config_value::dictionary>(task.args_.at(0));
-            const caf::config_value* init_config = caf::get_if(&values, "init_config");
-            const caf::config_value* tolerance =
-                caf::get_if(&values, "time_step_tolerance_seconds");
-            return run_model(*model,
-                             init_config ? caf::get<std::string>(*init_config)
-                                         : std::string{},
-                             tolerance ? caf::get<double>(*tolerance)
-                                       : default_bmi_time_step_tolerance_seconds);
-        }
-
-        // Model initialization operation
-        if (task.operation_ == "initialize") {
-            std::string init_config;
-            if (const std::string* path = task.string_arg(0)) {
-                init_config = *path;
-            } else {
-                const auto& values =
-                    caf::get<caf::config_value::dictionary>(task.args_.at(0));
-                if (const caf::config_value* path = caf::get_if(&values, "init_config")) {
-                    init_config = caf::get<std::string>(*path);
-                }
+        // Static and dynamic models take the same initialization path.
+        if (creates_model) {
+            const std::string init_config =
+                task.args_.empty() ? std::string{} : caf::get<std::string>(task.args_[0]);
+            std::unique_ptr<bmi_api::Bmi> model = model_factory_();
+            if (task.operation_ == "run") {
+                const double tolerance_seconds =
+                    task.args_.size() > 1 ? caf::get<double>(task.args_[1])
+                                          : default_bmi_time_step_tolerance_seconds;
+                return run_model(*model, init_config, tolerance_seconds);
             }
-            std::unique_ptr<bmi_api::Bmi> model = model_factory_(task);
+
             // Convert and destroy plugin exceptions before releasing the model
             try {
                 model->Initialize(init_config);
@@ -449,19 +443,10 @@ caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
     }
 }
 
-DynamicBmiTaskExecutor::DynamicBmiTaskExecutor()
-    : BmiTaskExecutor{[](const Task& task) -> std::unique_ptr<bmi_api::Bmi> {
-          const auto& values = caf::get<caf::config_value::dictionary>(task.args_.at(0));
-          const caf::config_value* backend_value = caf::get_if(&values, "backend");
-          const std::string backend =
-              backend_value ? caf::get<std::string>(*backend_value) : "cpp";
-          if (backend != "cpp" && backend != "fortran") {
-              throw std::runtime_error("BMI config error: unsupported dynamic backend '" +
-                                       backend + "'");
-          }
-          return std::make_unique<DynamicBmiModel>(
-              backend == "cpp" ? DynamicBmiBackend::cpp : DynamicBmiBackend::fortran,
-              caf::get<std::string>(values.container().at("plugin_path")));
+DynamicBmiTaskExecutor::DynamicBmiTaskExecutor(DynamicBmiBackend backend,
+                                               std::string plugin_path)
+    : BmiTaskExecutor{[backend, plugin_path = std::move(plugin_path)] {
+          return std::make_unique<DynamicBmiModel>(backend, plugin_path);
       }} {}
 
 } // namespace miaow
