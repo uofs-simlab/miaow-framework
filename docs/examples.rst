@@ -28,7 +28,7 @@ Default examples
 - `examples/03_dynamic_bmi <https://github.com/uofs-simlab/miaow-framework/tree/main/examples/03_dynamic_bmi>`_: C++ and Fortran heat plugins, each run in-process and in its own unit subprocess
 - `examples/04_workflow <https://github.com/uofs-simlab/miaow-framework/tree/main/examples/04_workflow>`_: one workflow submits two jobs, each with six sequential in-process tasks. Tasks print start and end events and sleep for seeded random durations of 100 to 500 milliseconds.
 - `examples/07_job_controller <https://github.com/uofs-simlab/miaow-framework/tree/main/examples/07_job_controller>`_: computes a square root using Heron's method, with the executor retaining its estimate across tasks and the job controller requesting iterations until the residual meets the convergence tolerance
-- `examples/09_bmi_operations <https://github.com/uofs-simlab/miaow-framework/tree/main/examples/09_bmi_operations>`_: a controller submits initialization, time queries, two updates, and finalization as separate tasks on one static heat model
+- `examples/09_bmi_operations <https://github.com/uofs-simlab/miaow-framework/tree/main/examples/09_bmi_operations>`_: after initialization, a controller submits time queries, two updates, and finalization as separate tasks on one static heat model
 - `examples/10_model_coupling <https://github.com/uofs-simlab/miaow-framework/tree/main/examples/10_model_coupling>`_: a task DAG transfers temperature snapshots between two retained C++ heat models over three time steps by default
 
 The hello, dynamic BMI, job-controller, and model-coupling examples accept an optional ``--config <file.json>`` alongside the common runtime options. Omitted fields retain the default inputs.

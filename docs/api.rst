@@ -27,7 +27,11 @@ Task and job data
 .. doxygenstruct:: miaow::TaskOutputReference
    :members:
 
-.. doxygenfunction:: miaow::output_of
+.. doxygenclass:: miaow::UnitHandle
+   :members:
+
+.. doxygenclass:: miaow::TaskHandle
+   :members:
 
 .. doxygenclass:: miaow::Job
    :members:
