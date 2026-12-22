@@ -6,7 +6,7 @@ MIAOW runs models implementing the Basic Model Interface (BMI) either in the par
 BMI task lifecycle
 ------------------
 
-``job.add_task(unit, "run", config)`` adds a complete-run task targeting the given unit. The configuration is a ``caf::config_value::dictionary``, stored as one argument in ``Task::args_``. Standalone tasks can be constructed with ``Task{unit, "run", config}``. Each execution performs one complete model run:
+``job.add_task(unit, "run", path)`` schedules a complete model run. The path names the model's initialization file. Supply a fourth argument to override the absolute clock tolerance in seconds. Each execution performs the following steps.
 
 1. Construct or load a fresh BMI model and call ``Initialize(init_config)``.
 2. Call ``Update()`` until the model reaches its end time.
@@ -16,34 +16,7 @@ Models manage their own forcing and scientific output. If a BMI call fails, the 
 
 A unit retains its executor across operations. Each ``run`` operation constructs a fresh model; model state does not persist between complete runs. Static and dynamic BMI executors, including the bundled subprocess worker, also support individual operations on a retained model, as described below.
 
-Configuration dictionaries use these fields. Fields with defaults may be omitted; supplied values must have the expected type and satisfy the model's requirements.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 30 25 15 30
-
-   * - Field
-     - Used by
-     - Default
-     - Value
-   * - ``init_config``
-     - ``initialize`` and ``run``
-     - Empty string
-     - Model initialization-file path string
-   * - ``time_step_tolerance_seconds``
-     - ``run``
-     - ``1e-4``
-     - Absolute clock tolerance as a double, in seconds
-   * - ``backend``
-     - Dynamic ``initialize`` and ``run``
-     - ``"cpp"``
-     - ``"cpp"`` or ``"fortran"``
-   * - ``plugin_path``
-     - Dynamic ``initialize`` and ``run``
-     - Required
-     - Plugin library path string
-
-When ``init_config`` is omitted from the configuration dictionary, the model receives an empty initialization path. Models that require an initialization file must still be given its path. Dynamic ``initialize`` and ``run`` tasks require the addition of ``plugin_path`` to specify what plugin library to load.
+For a model that accepts an empty initialization path, omit the path from ``initialize`` or ``run``. To override the tolerance without a file, use ``job.add_task(unit, "run", std::string{}, tolerance_seconds)``.
 
 Static BMI model
 ----------------
@@ -58,9 +31,7 @@ Register the concrete C++ model type, declare a unit, and add its run operation:
    miaow::Runtime runtime(registry);
    miaow::Job job;
    const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
-   caf::config_value::dictionary config;
-   config.insert("init_config", heat_config);
-   job.add_task(unit, "run", config);
+   job.add_task(unit, "run", heat_config);
 
    // Submit the job
    miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
@@ -73,13 +44,13 @@ For concurrent independent runs, declare one unit per configuration using the sa
 Individual BMI operations
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``StaticBmiTaskExecutor`` and ``DynamicBmiTaskExecutor`` inherit their operation handling and model ownership from ``BmiTaskExecutor``. Use ``job.add_task(unit, "initialize", config)`` with a configuration dictionary to initialize a retained model, followed by argument-free ``job.add_task(unit, "update")``, ``get_current_time``, and ``finalize`` tasks. The same dictionary can be used for initialization or a complete run when it includes the required fields. Direct static initialization with ``job.add_task(unit, "initialize", path)`` is also supported.
+``StaticBmiTaskExecutor`` and ``DynamicBmiTaskExecutor`` inherit their operation handling and model ownership from ``BmiTaskExecutor``. Use ``job.add_task(unit, "initialize", path)`` to start a retained model with its initialization file. The same path works with ``run`` for a complete simulation.
 
 Express required operation order with explicit dependencies, or submit each operation from a controller callback after its predecessor succeeds. A later ready operation can overtake an earlier operation waiting on a dependency, even on the same unit:
 
 .. code-block:: cpp
 
-   const miaow::TaskId initialized = job.add_task(unit, "initialize", config);
+   const miaow::TaskId initialized = job.add_task(unit, "initialize", heat_config);
    const miaow::TaskId updated = job.add_task(unit, initialized, "update");
    const miaow::TaskId queried =
        job.add_task(unit, updated, "get_current_time");
@@ -162,27 +133,33 @@ Each execution reads its own inputs, updates the model, and produces a fresh out
 Dynamic BMI plugin
 ------------------
 
-Register ``DynamicBmiTaskExecutor`` for in-process plugin execution, or register the bundled executable for subprocess isolation. The configuration selects a C++ or Fortran plugin and its initialization file:
+Register a backend and shared library once per plugin. Each unit creates its own model when it executes ``initialize`` or ``run``. Units that share a registration can use different initialization files.
 
 .. code-block:: cpp
 
    miaow::TaskExecutorRegistry registry;
    const miaow::TaskExecutorId executor =
-       registry.add_subprocess(miaow::bmi_subprocess_executable_path());
+       registry.add<miaow::DynamicBmiTaskExecutor>(
+           miaow::DynamicBmiBackend::fortran,  // Plugin interface
+           plugin_path);                      // Shared library
    miaow::Runtime runtime(registry);
    miaow::Job job;
    const miaow::SimulationUnitId unit = job.add_unit("model", executor);
-   caf::config_value::dictionary config;
-   config.insert("backend", "fortran");
-   config.insert("plugin_path", plugin_path);
-   config.insert("init_config", init_config);
-   job.add_task(unit, "run", config);
+   job.add_task(unit, "run", init_config, tolerance_seconds);
 
    // Submit the job
    miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
 
    // Wait for completion and retrieve the job record
    const miaow::JobRecord record = job_handle.get();
+
+For a dedicated child process per unit, replace the executor registration above with the following call. The bundled worker receives the backend and library path when it starts. Pass ``miaow::DynamicBmiBackend::cpp`` for a C++ plugin in either execution mode.
+
+.. code-block:: cpp
+
+   const miaow::TaskExecutorId executor = registry.add_bmi_subprocess(
+       miaow::DynamicBmiBackend::fortran,  // Plugin interface
+       plugin_path);                      // Shared library
 
 A subprocess-backed unit keeps its child and dynamic executor alive between operations until removal or job completion. Individual operations retain an initialized model and its plugin; complete ``run`` tasks each create and finalize a fresh model.
 
