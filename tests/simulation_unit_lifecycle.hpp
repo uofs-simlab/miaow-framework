@@ -73,12 +73,12 @@ inline bool rejects_new_task(miaow::Job& job, miaow::Task task) {
 
 // Preserve callback boundaries and failure counts independently of final task records
 inline caf::config_value
-describe_callback(std::span<const miaow::TaskId> completed_task_ids,
+describe_callback(std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) {
     // Copy the observations while the borrowed callback spans are valid
     caf::config_value::list task_ids;
-    for (miaow::TaskId task_id : completed_task_ids) {
-        task_ids.emplace_back(static_cast<std::int64_t>(task_id));
+    for (const miaow::TaskHandle& completed_task : completed_tasks) {
+        task_ids.emplace_back(static_cast<std::int64_t>(completed_task.id()));
     }
     caf::config_value::dictionary observation{
         {"task_ids", caf::config_value{std::move(task_ids)}},
@@ -96,8 +96,8 @@ class DependencyController final : public miaow::JobController {
     void initialize(miaow::Job& job) override {
         first_ = job.add_unit("first", executor_);
         second_ = job.add_unit("second", executor_);
-        const miaow::SimulationUnitId independent = job.add_unit("independent", executor_);
-        const miaow::TaskId root = job.add_task(first_, "increment");
+        const miaow::UnitHandle independent = job.add_unit("independent", executor_);
+        const miaow::TaskHandle root = job.add_task(first_, "increment");
 
         // Forward dependencies and invalid output references fail before admission
         const auto require_rejection = [&job](miaow::Task task) {
@@ -105,48 +105,50 @@ class DependencyController final : public miaow::JobController {
                 throw std::runtime_error("invalid task dependency was accepted");
             }
         };
-        require_rejection(miaow::Task{first_, root + 1, "increment"});
-        require_rejection(miaow::Task{second_, "sum", miaow::output_of(root + 1), 9});
-        miaow::Task invalid_argument{second_, "sum", miaow::output_of(root), 9};
+        miaow::Task future_dependency{first_, "increment"};
+        future_dependency.dependencies_.push_back(root.id() + 1);
+        require_rejection(std::move(future_dependency));
+        miaow::Task future_output{second_, "sum", root.output(), 9};
+        future_output.output_references_.at(0) = root.id() + 1;
+        require_rejection(std::move(future_output));
+        miaow::Task invalid_argument{second_, "sum", root.output(), 9};
         invalid_argument.args_.clear();
         require_rejection(std::move(invalid_argument));
 
-        const miaow::TaskId forwarded =
-            job.add_task(second_, "sum", miaow::output_of(root), 9);
-        const miaow::TaskId second_increment = job.add_task(first_, forwarded, "increment");
+        const miaow::TaskHandle forwarded = job.add_task(second_, "sum", root.output(), 9);
+        const miaow::TaskHandle second_increment =
+            job.add_task(first_, forwarded, "increment");
         third_increment_ = job.add_task(first_, "increment");
-        join_ = job.add_task(second_, "sum", miaow::output_of(forwarded),
-                             miaow::output_of(second_increment));
-        const miaow::TaskId failure = job.add_task(first_, join_, "fail");
-        const miaow::TaskId blocked =
-            job.add_task(second_, "sum", miaow::output_of(failure), 0);
+        join_ = job.add_task(second_, "sum", forwarded.output(), second_increment.output());
+        const miaow::TaskHandle failure = job.add_task(first_, join_, "fail");
+        const miaow::TaskHandle blocked = job.add_task(second_, "sum", failure.output(), 0);
         terminal_ = job.add_task(first_, blocked, "increment");
         // Leave capacity for overtaking when the root enables the other unit's work
-        const miaow::TaskId independent_increment =
+        const miaow::TaskHandle independent_increment =
             job.add_task(independent, root, "increment");
-        job.request_output(independent_increment);
-        for (TaskId id : {forwarded, second_increment, third_increment_, join_}) {
-            job.request_output(id);
+        independent_increment.request_output();
+        for (const TaskHandle& task :
+             {forwarded, second_increment, third_increment_, join_}) {
+            task.request_output();
         }
     }
 
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
         if (!failed_units.empty()) {
             job.fail(failed_units.front().reason_);
             return;
         }
-        callbacks_.push_back(describe_callback(completed_task_ids, failed_units));
-        for (miaow::TaskId task_id : completed_task_ids) {
-            if (task_id == terminal_) {
-                const miaow::TaskId recovery =
+        callbacks_.push_back(describe_callback(completed_tasks, failed_units));
+        for (const miaow::TaskHandle& completed_task : completed_tasks) {
+            if (completed_task == terminal_) {
+                const miaow::TaskHandle recovery =
                     job.add_task(first_, third_increment_, "increment");
-                job.request_output(recovery);
-                const miaow::TaskId recovery_sum =
-                    job.add_task(second_, std::vector<miaow::TaskId>{join_, recovery},
-                                 "sum", miaow::output_of(join_),
-                                 miaow::output_of(recovery));
-                job.request_output(recovery_sum);
+                recovery.request_output();
+                const miaow::TaskHandle recovery_sum =
+                    job.add_task(second_, std::vector<miaow::TaskHandle>{join_, recovery},
+                                 "sum", join_.output(), recovery.output());
+                recovery_sum.request_output();
             }
         }
     }
@@ -157,25 +159,25 @@ class DependencyController final : public miaow::JobController {
 
   private:
     miaow::TaskExecutorId executor_;
-    miaow::SimulationUnitId first_{0};
-    miaow::SimulationUnitId second_{0};
-    miaow::TaskId third_increment_{0};
-    miaow::TaskId join_{0};
-    miaow::TaskId terminal_{0};
+    miaow::UnitHandle first_{};
+    miaow::UnitHandle second_{};
+    miaow::TaskHandle third_increment_{};
+    miaow::TaskHandle join_{};
+    miaow::TaskHandle terminal_{};
     caf::config_value::list callbacks_;
 };
 
 // Observe the producer's output in the final consumer's completion callback
 class ReleaseAfterController final : public miaow::JobController {
   public:
-    ReleaseAfterController(miaow::TaskId producer, miaow::TaskId final_consumer)
+    ReleaseAfterController(miaow::TaskHandle producer, miaow::TaskHandle final_consumer)
         : producer_(producer), final_consumer_(final_consumer) {}
 
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
-        JobController::callback(job, completed_task_ids, failed_units);
-        if (std::find(completed_task_ids.begin(), completed_task_ids.end(),
-                      final_consumer_) != completed_task_ids.end()) {
+        JobController::callback(job, completed_tasks, failed_units);
+        if (std::find(completed_tasks.begin(), completed_tasks.end(), final_consumer_) !=
+            completed_tasks.end()) {
             producer_output_ = job.output(producer_);
         }
     }
@@ -185,8 +187,8 @@ class ReleaseAfterController final : public miaow::JobController {
     }
 
   private:
-    miaow::TaskId producer_;
-    miaow::TaskId final_consumer_;
+    miaow::TaskHandle producer_;
+    miaow::TaskHandle final_consumer_;
     caf::config_value producer_output_;
 };
 
@@ -195,7 +197,7 @@ class SubprocessLaunchFailureController final : public miaow::JobController {
   public:
     using JobController::JobController;
 
-    void callback(miaow::Job&, std::span<const miaow::TaskId>,
+    void callback(miaow::Job&, std::span<const miaow::TaskHandle>,
                   std::span<const miaow::UnitFailure>) override {}
 };
 
@@ -209,22 +211,22 @@ class RemovalController final : public miaow::JobController {
 
     // Initialization precedes dispatch, so both target operations are queued at removal
     void initialize(miaow::Job& job) override {
-        const miaow::SimulationUnitId target = job.add_unit("target", counter_executor_);
-        const miaow::SimulationUnitId other = job.add_unit("other", counter_executor_);
+        const miaow::UnitHandle target = job.add_unit("target", counter_executor_);
+        const miaow::UnitHandle other = job.add_unit("other", counter_executor_);
 
         // Tasks 0 and 1 share target state; task 2 starts the other unit's own counter
-        const miaow::TaskId first_target_increment = job.add_task(target, "increment");
-        job.request_output(first_target_increment);
-        const miaow::TaskId second_target_increment = job.add_task(target, "increment");
-        job.request_output(second_target_increment);
-        const miaow::TaskId first_other_increment = job.add_task(other, "increment");
-        job.request_output(first_other_increment);
+        const miaow::TaskHandle first_target_increment = job.add_task(target, "increment");
+        first_target_increment.request_output();
+        const miaow::TaskHandle second_target_increment = job.add_task(target, "increment");
+        second_target_increment.request_output();
+        const miaow::TaskHandle first_other_increment = job.add_task(other, "increment");
+        first_other_increment.request_output();
 
         // The other unit needs the final target output after the target's own work drains
         const miaow::Task sum{other, second_target_increment, "sum",
-                              miaow::output_of(second_target_increment), 10};
-        const miaow::TaskId accepted_sum = job.add_task(sum);
-        job.request_output(accepted_sum);
+                              second_target_increment.output(), 10};
+        const miaow::TaskHandle accepted_sum = job.add_task(sum);
+        accepted_sum.request_output();
 
         // Repeated removal must be harmless and reject new work while accepted work drains
         job.remove_unit(target);
@@ -235,14 +237,14 @@ class RemovalController final : public miaow::JobController {
         }
 
         // Task 4 checks that the other unit ID remains usable and its counter continues
-        const miaow::TaskId second_other_increment = job.add_task(other, "increment");
-        job.request_output(second_other_increment);
+        const miaow::TaskHandle second_other_increment = job.add_task(other, "increment");
+        second_other_increment.request_output();
     }
 
     // Record delivery groups; batch policy must report all five tasks in one callback
-    void callback(miaow::Job&, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job&, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
-        callbacks_.push_back(describe_callback(completed_task_ids, failed_units));
+        callbacks_.push_back(describe_callback(completed_tasks, failed_units));
     }
 
     // Save admission and delivery observations alongside the successful task records
@@ -279,15 +281,15 @@ class ReplacementController final : public miaow::JobController {
         // With one worker, task 2 remains queued when the constructor failure occurs
         job.add_task(target_, "increment");
         job.add_task(target_, "increment");
-        const miaow::TaskId other_increment = job.add_task(other_, "increment");
-        job.request_output(other_increment);
+        const miaow::TaskHandle other_increment = job.add_task(other_, "increment");
+        other_increment.request_output();
     }
 
     // Recover on unit failure; batch policy groups tasks 0, 1, and 2 before replacement
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
         // Preserve callback delivery independently of the final task-record list
-        callbacks_.push_back(describe_callback(completed_task_ids, failed_units));
+        callbacks_.push_back(describe_callback(completed_tasks, failed_units));
 
         // Successful asynchronous updates and the final replacement batch add no work
         if (failed_units.empty()) {
@@ -295,10 +297,10 @@ class ReplacementController final : public miaow::JobController {
         }
 
         // Both failed target records must accompany the unit failure in the same callback
-        failed_unit_matches_target_ = failed_units.front().unit_id_ == target_;
-        for (miaow::TaskId task_id : completed_task_ids) {
-            if (job.task(task_id).unit_id_ == target_ &&
-                job.record(task_id)->status_ == miaow::TaskStatus::failed) {
+        failed_unit_matches_target_ = failed_units.front().unit_ == target_;
+        for (const miaow::TaskHandle& completed_task : completed_tasks) {
+            if (completed_task.unit() == target_ &&
+                job.record(completed_task)->status_ == miaow::TaskStatus::failed) {
                 ++failed_tasks_reported_with_unit_failure_;
             }
         }
@@ -306,20 +308,19 @@ class ReplacementController final : public miaow::JobController {
 
         // Reuse the label with a new unit ID while preserving the other unit's identity
         job.remove_unit(target_);
-        const miaow::SimulationUnitId replacement =
-            job.add_unit("target", counter_executor_);
+        const miaow::UnitHandle replacement = job.add_unit("target", counter_executor_);
         replacement_has_new_id_ = replacement != target_;
 
         // Tasks 3 and 4 start the replacement counter; task 5 continues the other counter
         // Under batch policy these three tasks form the second and final callback group
-        const miaow::TaskId first_replacement_increment =
+        const miaow::TaskHandle first_replacement_increment =
             job.add_task(replacement, "increment");
-        job.request_output(first_replacement_increment);
-        const miaow::TaskId second_replacement_increment =
+        first_replacement_increment.request_output();
+        const miaow::TaskHandle second_replacement_increment =
             job.add_task(replacement, "increment");
-        job.request_output(second_replacement_increment);
-        const miaow::TaskId other_increment = job.add_task(other_, "increment");
-        job.request_output(other_increment);
+        second_replacement_increment.request_output();
+        const miaow::TaskHandle other_increment = job.add_task(other_, "increment");
+        other_increment.request_output();
     }
 
     // Save failure grouping and identity observations for checks against the task records
@@ -337,8 +338,8 @@ class ReplacementController final : public miaow::JobController {
   private:
     miaow::TaskExecutorId counter_executor_;
     miaow::TaskExecutorId failing_executor_;
-    miaow::SimulationUnitId target_{0};
-    miaow::SimulationUnitId other_{0};
+    miaow::UnitHandle target_{};
+    miaow::UnitHandle other_{};
     caf::config_value::list callbacks_;
     std::int64_t failed_tasks_reported_with_unit_failure_{0};
     bool rejected_closed_unit_{false};
@@ -359,29 +360,30 @@ class SubprocessShutdownController final : public miaow::JobController {
     void initialize(miaow::Job& job) override {
         target_ = job.add_unit("subprocess", subprocess_executor_);
         other_ = job.add_unit("other", counter_executor_);
-        const miaow::TaskId configure = job.add_task(target_, "configure", worker_config_);
-        job.request_output(configure);
+        const miaow::TaskHandle configure =
+            job.add_task(target_, "configure", worker_config_);
+        configure.request_output();
     }
 
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
-        callbacks_.push_back(describe_callback(completed_task_ids, failed_units));
-        for (miaow::TaskId task_id : completed_task_ids) {
-            const miaow::TaskTiming timing = job.timing(task_id);
-            if (task_id == 0 &&
-                job.record(task_id)->status_ == miaow::TaskStatus::succeeded) {
+        callbacks_.push_back(describe_callback(completed_tasks, failed_units));
+        for (const miaow::TaskHandle& completed_task : completed_tasks) {
+            const miaow::TaskTiming timing = job.timing(completed_task);
+            if (completed_task.id() == 0 &&
+                job.record(completed_task)->status_ == miaow::TaskStatus::succeeded) {
                 child_pid_ =
-                    static_cast<pid_t>(caf::get<std::int64_t>(job.output(task_id)));
+                    static_cast<pid_t>(caf::get<std::int64_t>(job.output(completed_task)));
                 job.add_task(target_, "delay");
                 job.add_task(target_, "queued");
-                const miaow::TaskId other_increment = job.add_task(other_, "increment");
-                job.request_output(other_increment);
+                const miaow::TaskHandle other_increment = job.add_task(other_, "increment");
+                other_increment.request_output();
             }
-            if (task_id == 1 && timing.dispatch_offset_ns_ >= 0) {
+            if (completed_task.id() == 1 && timing.dispatch_offset_ns_ >= 0) {
                 timeout_settled_offset_ =
                     std::chrono::nanoseconds{timing.completion_offset_ns_};
             }
-            if (task_id == 3) {
+            if (completed_task.id() == 3) {
                 other_task_waited_for_shutdown_ =
                     timeout_settled_offset_ && timing.dispatch_offset_ns_ >= 0 &&
                     std::chrono::nanoseconds{timing.dispatch_offset_ns_} >=
@@ -414,8 +416,8 @@ class SubprocessShutdownController final : public miaow::JobController {
     miaow::TaskExecutorId subprocess_executor_;
     miaow::TaskExecutorId counter_executor_;
     caf::config_value::dictionary worker_config_;
-    miaow::SimulationUnitId target_{0};
-    miaow::SimulationUnitId other_{0};
+    miaow::UnitHandle target_{};
+    miaow::UnitHandle other_{};
     caf::config_value::list callbacks_;
     pid_t child_pid_{0};
     std::optional<std::chrono::nanoseconds> timeout_settled_offset_;
@@ -447,26 +449,26 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
         controller = std::make_unique<DependencyController>(counter, policy);
     } else if (scenario_name == "release_after" ||
                scenario_name == "release_after_first_consumer") {
-        const miaow::SimulationUnitId producer_unit = job.add_unit("producer", counter);
-        const miaow::SimulationUnitId consumer_unit = job.add_unit("consumer", counter);
-        const miaow::TaskId producer = job.add_task(producer_unit, "increment");
-        const miaow::TaskId first =
-            job.add_task(consumer_unit, producer, "sum", miaow::output_of(producer), 0);
-        const miaow::TaskId second =
-            job.add_task(consumer_unit, std::vector<miaow::TaskId>{producer, first}, "sum",
-                         miaow::output_of(producer), 0);
-        for (TaskId id : {producer, first, second}) {
-            job.request_output(id);
+        const miaow::UnitHandle producer_unit = job.add_unit("producer", counter);
+        const miaow::UnitHandle consumer_unit = job.add_unit("consumer", counter);
+        const miaow::TaskHandle producer = job.add_task(producer_unit, "increment");
+        const miaow::TaskHandle first =
+            job.add_task(consumer_unit, producer, "sum", producer.output(), 0);
+        const miaow::TaskHandle second =
+            job.add_task(consumer_unit, std::vector<miaow::TaskHandle>{producer, first},
+                         "sum", producer.output(), 0);
+        for (const TaskHandle& task : {producer, first, second}) {
+            task.request_output();
         }
         if (scenario_name == "release_after_first_consumer") {
-            job.release_after(producer, first);
+            producer.release_after(first);
             controller = std::make_unique<miaow::JobController>(policy);
         } else {
-            job.release_after(producer, std::vector<miaow::TaskId>{first, second});
+            producer.release_after({first, second});
             controller = std::make_unique<ReleaseAfterController>(producer, second);
         }
     } else if (scenario_name == "executor_reports_receiver_down") {
-        const miaow::SimulationUnitId unit = job.add_unit("counter", counter);
+        const miaow::UnitHandle unit = job.add_unit("counter", counter);
         job.add_task(unit, "report_receiver_down");
         job.add_task(unit, "increment");
         controller = std::make_unique<miaow::JobController>(policy);
@@ -478,11 +480,12 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
     } else if (scenario_name == "subprocess_launch_failure") {
         const miaow::TaskExecutorId subprocess =
             registry.add_subprocess((output_root / "missing-worker").string());
-        const miaow::SimulationUnitId missing = job.add_unit("missing", subprocess);
-        const miaow::SimulationUnitId independent = job.add_unit("independent", counter);
+        const miaow::UnitHandle missing = job.add_unit("missing", subprocess);
+        const miaow::UnitHandle independent = job.add_unit("independent", counter);
         job.add_task(missing, "increment");
-        const miaow::TaskId independent_increment = job.add_task(independent, "increment");
-        job.request_output(independent_increment);
+        const miaow::TaskHandle independent_increment =
+            job.add_task(independent, "increment");
+        independent_increment.request_output();
         controller = std::make_unique<SubprocessLaunchFailureController>(policy);
     } else if (scenario_name == "subprocess_shutdown") {
         caf::config_value::dictionary worker_config{

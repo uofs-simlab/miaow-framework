@@ -27,6 +27,24 @@
 
 namespace miaow::core {
 
+// The job owns this storage. Handles only keep weak references across job moves.
+struct TaskGraph {
+    std::vector<Task> tasks_;
+    std::vector<std::optional<TaskRecord>> task_records_;
+    std::vector<TaskTiming> task_timings_;
+    std::vector<std::pair<TaskId, std::vector<TaskId>>> deferred_releases_;
+
+    // After submission only the controller currently running on this thread may edit.
+    std::atomic<bool> submitted_{false};
+    static inline thread_local const TaskGraph* active_controller_ = nullptr;
+
+    void require_access() const {
+        if (submitted_ && active_controller_ != this) {
+            throw std::logic_error("submitted jobs can only be edited by their controller");
+        }
+    }
+};
+
 // Transfer the controller through a local CAF message
 struct WorkflowSubmission {
     std::unique_ptr<WorkflowController> controller_;

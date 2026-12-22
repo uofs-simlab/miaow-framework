@@ -205,7 +205,7 @@ BOOST_AUTO_TEST_CASE(workflow_nested_failure) {
         registry.add<GatedTaskExecutor>(&sibling_entered,
                                         release_sibling.get_future().share());
     miaow::Job sibling;
-    const miaow::SimulationUnitId unit = sibling.add_unit("sibling", executor);
+    const miaow::UnitHandle unit = sibling.add_unit("sibling", executor);
     sibling.add_task(unit, "wait");
 
     miaow::Runtime runtime(registry, options);

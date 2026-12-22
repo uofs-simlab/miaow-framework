@@ -44,6 +44,7 @@ enum class DynamicBmiBackend;
 
 namespace core {
 class SubprocessState;
+struct TaskGraph;
 
 // Runtime-local lookup key allocated before a root workflow actor exists
 using WorkflowRequestId = std::uint64_t;
@@ -77,19 +78,75 @@ using JobId = std::uint64_t;
  */
 using WorkflowChildId = std::uint64_t;
 
-/**
- * @brief Task output to substitute for a positional operation argument.
- *
- * The wrapper is used to allow for overloading in task constructors using
- * `output_of(producer)`.
- */
-struct TaskOutputReference {
-    TaskId task_id_;
+struct TaskOutputReference;
+
+/// A non-owning reference to a simulation unit in one job.
+class UnitHandle {
+  public:
+    UnitHandle() = default;
+    SimulationUnitId id() const {
+        return id_;
+    }
+
+    bool operator==(const UnitHandle& other) const {
+        return id_ == other.id_ && !owner_.owner_before(other.owner_) &&
+               !other.owner_.owner_before(owner_);
+    }
+
+  private:
+    friend class Job;
+    friend class TaskHandle;
+    friend struct Task;
+    UnitHandle(const std::shared_ptr<core::TaskGraph>& owner, SimulationUnitId id)
+        : owner_(owner), id_(id) {}
+
+    std::weak_ptr<core::TaskGraph> owner_;
+    SimulationUnitId id_{0};
 };
 
-/// Reference an output and make its producer a prerequisite when the task is added
-inline TaskOutputReference output_of(TaskId producer) {
-    return TaskOutputReference{producer};
+/// A non-owning task reference that follows its job across moves and submission.
+class TaskHandle {
+  public:
+    TaskHandle() = default;
+    TaskId id() const {
+        return id_;
+    }
+    UnitHandle unit() const {
+        return unit_;
+    }
+    bool operator==(const TaskHandle&) const = default;
+
+    /// Supply this task's result to a later task and infer the prerequisite.
+    TaskOutputReference output() const;
+
+    /// Deliver the result to the controller. Call before dispatch.
+    void request_output() const;
+
+    /// Release task data after the producer and all specified consumers finish.
+    void release_after(const TaskHandle& consumer) const;
+    void release_after(const std::vector<TaskHandle>& consumers) const;
+
+    /// Release task data after its completion callback, preserving the record.
+    void release_on_completion() const;
+
+  private:
+    friend class Job;
+    friend struct Task;
+    TaskHandle(UnitHandle unit, TaskId id) : unit_(std::move(unit)), id_(id) {}
+    TaskId id_for(const std::weak_ptr<core::TaskGraph>& owner) const;
+    std::shared_ptr<core::TaskGraph> graph() const;
+
+    UnitHandle unit_;
+    TaskId id_{0};
+};
+
+/// A positional argument referring to a producer in the same job.
+struct TaskOutputReference {
+    TaskHandle producer_;
+};
+
+inline TaskOutputReference TaskHandle::output() const {
+    return {*this};
 }
 
 /// A task accepts an executor operation name or a complete BMI program.
@@ -133,38 +190,45 @@ struct Task {
     Task() = default;
 
     /// Construct an operation for a unit, including controller-generated work
-    Task(SimulationUnitId unit_id, std::string operation,
+    Task(const UnitHandle& unit, std::string operation,
          std::vector<caf::config_value> args = {})
-        : operation_(std::move(operation)), unit_id_(unit_id), args_(std::move(args)) {}
+        : operation_(std::move(operation)), unit_id_(unit.id_), args_(std::move(args)),
+          owner_(unit.owner_) {}
 
     /// Convert positional operation arguments into config values
     template <class... Args>
-    Task(SimulationUnitId unit_id, std::string operation, Args... args)
-        : Task(unit_id, std::move(operation)) {
+    Task(const UnitHandle& unit, std::string operation, Args... args)
+        : Task(unit, std::move(operation)) {
         append_arguments(std::move(args)...);
     }
 
     /// Submit a program with the same positional inputs as other operations.
     template <class... Args>
-    Task(SimulationUnitId unit_id, std::same_as<BmiProgram> auto program, Args... inputs)
-        : operation_("sequence"), unit_id_(unit_id), program_(std::move(program)) {
+    Task(const UnitHandle& unit, std::same_as<BmiProgram> auto program, Args... inputs)
+        : operation_("sequence"), unit_id_(unit.id_), program_(std::move(program)),
+          owner_(unit.owner_) {
         // A single CAF list is one array input, not the full task argument vector.
         append_arguments(std::move(inputs)...);
     }
 
     /// Construct an operation with explicit success prerequisites
     template <TaskOperation Operation, class... Args>
-    Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, Operation operation,
-         Args... args)
-        : Task(unit_id, std::move(operation), std::move(args)...) {
-        dependencies_ = std::move(dependencies);
+    Task(const UnitHandle& unit, const std::vector<TaskHandle>& dependencies,
+         Operation operation, Args... args)
+        : Task(unit, std::move(operation), std::move(args)...) {
+        dependencies_.reserve(dependencies.size());
+        for (const TaskHandle& dependency : dependencies) {
+            dependencies_.push_back(dependency.id_for(owner_));
+        }
     }
 
     /// Construct an operation with one success prerequisite
     template <TaskOperation Operation, class... Args>
-    Task(SimulationUnitId unit_id, TaskId dependency, Operation operation, Args... args)
-        : Task(unit_id, std::vector<TaskId>{dependency}, std::move(operation),
-               std::move(args)...) {}
+    Task(const UnitHandle& unit, const TaskHandle& dependency, Operation operation,
+         Args... args)
+        : Task(unit, std::move(operation), std::move(args)...) {
+        dependencies_.push_back(dependency.id_for(owner_));
+    }
 
     /**
      * @brief Return a pointer to a string at a given positional argument index.
@@ -179,9 +243,13 @@ struct Task {
     }
 
   private:
+    friend class Job;
     friend class core::SubprocessState;
     friend class BmiTaskExecutor;
     template <class Inspector> friend bool inspect(Inspector&, Task&);
+
+    // Parent-side identity checked at admission. Never serialized to a worker.
+    std::weak_ptr<core::TaskGraph> owner_;
 
     // Subprocess-local key sent with the first program and each reuse.
     std::optional<std::size_t> program_id_;
@@ -190,7 +258,7 @@ struct Task {
         args_.reserve(sizeof...(Args));
         const auto append_argument = [this](auto value) {
             if constexpr (std::same_as<decltype(value), TaskOutputReference>) {
-                output_references_.emplace(args_.size(), value.task_id_);
+                output_references_.emplace(args_.size(), value.producer_.id_for(owner_));
                 args_.emplace_back();
             } else {
                 args_.emplace_back(std::move(value));
@@ -240,8 +308,8 @@ struct TaskResult {
     /// Status, message, and artifact paths reported to the job.
     TaskRecord record_;
 
-    /// Value a dependent task can use through output_of(). A controller can read it
-    /// with Job::output() if it called Job::request_output() before dispatch.
+    /// Value a dependent task can use through TaskHandle::output(). A controller can read
+    /// it with Job::output() if it called TaskHandle::request_output() before dispatch.
     caf::config_value output_;
 
     /// Construct a failed result with an empty message and null output.
@@ -304,7 +372,7 @@ enum class TaskGenerationPolicy {
  */
 struct UnitFailure {
     /// Unit whose executor or process can no longer accept operations
-    SimulationUnitId unit_id_{0};
+    UnitHandle unit_;
     /// Diagnostic describing the loss of execution context
     std::string reason_;
 };
@@ -341,7 +409,7 @@ class JobController {
     /**
      * @brief Respond to completed tasks and unavailable simulation units.
      * @param job Job whose work and unit lifetimes the controller manages.
-     * @param completed_task_ids New completion IDs in completion order, delivered once per
+     * @param completed_tasks Newly completed tasks in completion order, delivered once per
      * task.
      * @param failed_units Units whose execution context is unavailable.
      *
@@ -354,7 +422,7 @@ class JobController {
      * Look up definitions and results through Job::task() and Job::record().
      * Synthetic job-timeout results remain only in the final JobRecord.
      */
-    virtual void callback(Job& job, std::span<const TaskId> completed_task_ids,
+    virtual void callback(Job& job, std::span<const TaskHandle> completed_tasks,
                           std::span<const UnitFailure> failed_units);
 
     /**
@@ -386,7 +454,7 @@ class SingleTaskPerUnitController : public JobController {
     using JobController::JobController;
 
     /// Remove completed tasks' units, or fail the job if a unit became unavailable
-    void callback(Job& job, std::span<const TaskId> completed_task_ids,
+    void callback(Job& job, std::span<const TaskHandle> completed_tasks,
                   std::span<const UnitFailure> failed_units) override;
 };
 
@@ -791,8 +859,8 @@ class SimulationUnit {
 /**
  * @brief A move-only job configured before submission and managed by CAF during execution.
  *
- * The job owns its simulation units, initial tasks, and controller. Task and unit IDs
- * remain valid across moves and additions. Callers must use IDs with their owning job.
+ * The job owns its simulation units, tasks, and controller. Task and unit handles
+ * remain valid across moves and additions and belong to this job alone.
  */
 class Job {
   public:
@@ -813,6 +881,7 @@ class Job {
     /// Set this job's limit on occupied task slots.
     /// @throws std::invalid_argument if workers is zero.
     void set_max_workers(std::size_t workers) {
+        require_setup();
         if (workers == 0) {
             throw std::invalid_argument("max_workers must be positive");
         }
@@ -822,12 +891,12 @@ class Job {
     /// Prepare a unit under a feature label unique among units accepting new work
     /// @throws std::invalid_argument if the label is empty, contains path separators,
     /// or duplicates a label of a unit accepting work.
-    SimulationUnitId add_unit(std::string feature_id, TaskExecutorId executor_id);
+    UnitHandle add_unit(std::string feature_id, TaskExecutorId executor_id);
 
     /// Call from JobController::initialize() or JobController::callback() to close the
     /// unit to new tasks and new references to its outputs. Destroy it after its
     /// accepted tasks and their accepted output consumers have finished or failed.
-    void remove_unit(SimulationUnitId unit_id);
+    void remove_unit(const UnitHandle& unit);
 
     /// Append a task before submission or during a controller hook
     /// Prerequisites must already be added to this job but need not have finished.
@@ -836,21 +905,18 @@ class Job {
     /// Ready tasks may overtake blocked tasks on the same unit; ordering requires
     /// dependencies. Each unit executes at most one task at a time.
     /// @throws std::invalid_argument if a dependency is not an earlier task in this job.
-    TaskId add_task(Task task);
+    TaskHandle add_task(Task task);
 
     /// Borrow a task definition; additions may invalidate this reference
-    const Task& task(TaskId task_id) const;
+    const Task& task(const TaskHandle& handle) const;
 
     /// Borrow the completion record. An empty optional means the task is unfinished.
     /// Adding tasks may invalidate this reference.
-    const std::optional<TaskRecord>& record(TaskId task_id) const;
-
-    /// Request the output before dispatch so it is available in the completion callback.
-    void request_output(TaskId task_id);
+    const std::optional<TaskRecord>& record(const TaskHandle& handle) const;
 
     /// Borrow a collected output until release. An unfinished, uncollected, released,
     /// or explicitly null output reads as null. An invalid task ID throws.
-    const caf::config_value& output(TaskId task_id) const;
+    const caf::config_value& output(const TaskHandle& handle) const;
 
     /// Release a completed task's arguments, dependencies, output references, and
     /// collected value. Call from JobController::callback() once the task has a
@@ -859,25 +925,18 @@ class Job {
     /// retain access to the producer's value until they finish fetching and executing.
     /// New references to the output are rejected. Completion-only dependencies remain
     /// valid because the record, timing, and task identity survive release.
-    void release_task_data(TaskId task_id);
-
-    /// Release producer data after it and every listed consumer have succeeded or failed.
-    /// Call before submission or from a controller hook, using IDs from this job.
-    /// The caller declares that these consumers cover the producer's final output uses.
-    /// Releases run after callbacks and preserve release_task_data() semantics.
-    void release_after(TaskId producer, TaskId consumer);
-    void release_after(TaskId producer, std::vector<TaskId> consumers);
+    void release_task_data(const TaskHandle& handle);
 
     /// Return event offsets by value, including -1 for events that have not occurred
-    TaskTiming timing(TaskId task_id) const;
+    TaskTiming timing(const TaskHandle& handle) const;
 
     /// Borrow a unit label, including after removal; unit additions may invalidate it
-    const std::string& unit_label(SimulationUnitId unit_id) const;
+    const std::string& unit_label(const UnitHandle& unit) const;
 
     /// Append an operation using the Task argument constructors
     /// Prerequisites follow the same submission and success rules as add_task(Task).
-    template <class... Args> TaskId add_task(SimulationUnitId unit_id, Args&&... args) {
-        return add_task(Task{unit_id, std::forward<Args>(args)...});
+    template <class... Args> TaskHandle add_task(const UnitHandle& unit, Args&&... args) {
+        return add_task(Task{unit, std::forward<Args>(args)...});
     }
 
     /// Report a job-level error from a running controller hook
@@ -897,7 +956,10 @@ class Job {
     /// @endcond
 
   private:
-    void validate_for_submission() const;
+    void require_setup() const;
+    void require_access() const;
+    void prepare_submission();
+    void release_task_data_by_id(TaskId task_id);
     void shutdown_units();
     void shutdown_unit(std::size_t unit_index);
     void prepare_tasks(std::size_t first_task_index);
@@ -958,12 +1020,8 @@ class Job {
     // Bindings retain identity after execution resources are released
     std::vector<UnitBinding> units_;
 
-    // Initial and controller-generated task payloads owned by this job actor
-    // Task IDs are the index of the task in this vector
-    std::vector<Task> tasks_;
-
-    // Terminal results indexed by task ID; empty entries represent unfinished tasks
-    std::vector<std::optional<TaskRecord>> task_records_;
+    // Shared identity and task storage survive the move to the job actor.
+    std::shared_ptr<core::TaskGraph> graph_;
 
     // Only explicitly requested outputs travel back to the job.
     std::unordered_map<TaskId, caf::config_value> collected_outputs_;
@@ -975,11 +1033,8 @@ class Job {
     // its consumer is terminal. Completion-only dependencies never need the value.
     std::unordered_map<TaskId, std::size_t> unfinished_output_references_;
 
-    // Producer and final consumer IDs awaiting terminal results and callback delivery
-    std::vector<std::pair<TaskId, std::vector<TaskId>>> deferred_releases_;
-
-    // Completion IDs awaiting the next eligible controller callback
-    std::vector<TaskId> unprocessed_finished_task_ids_;
+    // Completed tasks awaiting delivery to the controller.
+    std::vector<TaskHandle> completed_tasks_;
 
     // Submission order prioritizes ready tasks; blocked tasks and busy targets are skipped
     std::deque<std::size_t> pending_task_indices_;
@@ -1013,9 +1068,6 @@ class Job {
 
     // Wall-clock start time for the full job
     std::chrono::steady_clock::time_point job_start_time_;
-
-    // Dispatch and first terminal result offsets indexed by task ID
-    std::vector<TaskTiming> task_timings_;
 
     friend class Runtime;
     friend class Workflow;

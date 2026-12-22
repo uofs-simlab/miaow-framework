@@ -168,16 +168,15 @@ class ParticleSwarmController final : public miaow::JobController {
             }
             const Particle& particle = swarm_[id];
 
-            const miaow::SimulationUnitId unit =
+            const miaow::UnitHandle unit =
                 job.add_unit("particle_" + std::to_string(id), objective_);
-            const miaow::TaskId evaluation =
-                job.add_task(unit, "evaluate", particle.position[0], particle.position[1]);
-            job.request_output(evaluation);
+            job.add_task(unit, "evaluate", particle.position[0], particle.position[1])
+                .request_output();
             ++submitted_;
         }
     }
 
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
         // If any units failed, mark the job as failed and return immediately
         if (!failed_units.empty()) {
@@ -186,29 +185,30 @@ class ParticleSwarmController final : public miaow::JobController {
         }
 
         // Collect the particles whose results can now update the optimizer
-        std::vector<std::size_t> particles_to_update;
-        for (miaow::TaskId task_id : completed_task_ids) {
-            const miaow::TaskRecord& result = *job.record(task_id);
+        std::vector<miaow::UnitHandle> particles_to_update;
+        for (const miaow::TaskHandle& completed_task : completed_tasks) {
+            const miaow::TaskRecord& result = *job.record(completed_task);
             // A failed evaluation cannot update the optimizer; propagate it as a job error
             if (result.status_ != miaow::TaskStatus::succeeded) {
                 throw std::runtime_error("Particle evaluation failed: " + result.message_);
             }
 
             // Unit IDs correspond to particle indices
-            const std::size_t id = static_cast<std::size_t>(job.task(task_id).unit_id_);
+            const std::size_t id = completed_task.unit().id();
             Particle& particle = swarm_[id];
 
             // Only one evaluation per particle is outstanding, so its stored position
             // still matches this value. Retain the personal best when the result improves.
-            const double value = caf::get<caf::config_value::real>(job.output(task_id));
+            const double value =
+                caf::get<caf::config_value::real>(job.output(completed_task));
             evaluations_.emplace_back(caf::config_value::list{
-                caf::config_value{static_cast<std::int64_t>(task_id)},
+                caf::config_value{static_cast<std::int64_t>(completed_task.id())},
                 caf::config_value{value}});
             if (value < particle.best_value) {
                 particle.best_value = value;
                 particle.best_position = particle.position;
             }
-            particles_to_update.push_back(id);
+            particles_to_update.push_back(completed_task.unit());
         }
 
         // Get the global best particle from the swarm
@@ -219,10 +219,11 @@ class ParticleSwarmController final : public miaow::JobController {
         const std::array<double, 2> global_best = best.best_position;
 
         // Propose tasks in particle-ID order, independent of this callback's result order
-        std::sort(particles_to_update.begin(), particles_to_update.end());
+        std::ranges::sort(particles_to_update, {}, &miaow::UnitHandle::id);
 
         // Add new tasks for particles that need to be updated
-        for (const std::size_t id : particles_to_update) {
+        for (const miaow::UnitHandle& unit : particles_to_update) {
+            const std::size_t id = unit.id();
             // Check both search limits before moving the particle
             if (submitted_ == evaluation_budget_ ||
                 std::chrono::steady_clock::now() - start_time_ >= time_limit_) {
@@ -233,10 +234,8 @@ class ParticleSwarmController final : public miaow::JobController {
             update_particle(id, global_best);
 
             // Evaluate the new position using the same particle unit
-            const miaow::TaskId evaluation =
-                job.add_task(static_cast<miaow::SimulationUnitId>(id), "evaluate",
-                             swarm_[id].position[0], swarm_[id].position[1]);
-            job.request_output(evaluation);
+            job.add_task(unit, "evaluate", swarm_[id].position[0], swarm_[id].position[1])
+                .request_output();
             ++submitted_;
         }
 
@@ -247,7 +246,7 @@ class ParticleSwarmController final : public miaow::JobController {
         }
 
         // Timestamp the snapshot at the triggering result's completion
-        const miaow::TaskTiming last = job.timing(completed_task_ids.back());
+        const miaow::TaskTiming last = job.timing(completed_tasks.back());
         const double time = std::chrono::duration<double>{std::chrono::nanoseconds{
                                                               last.completion_offset_ns_}}
                                 .count();

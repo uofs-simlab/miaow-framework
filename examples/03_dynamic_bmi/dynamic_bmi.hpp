@@ -43,7 +43,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
 
     miaow::Job job;
     const auto run = [&](const std::string& label, miaow::TaskExecutorId executor) {
-        const miaow::SimulationUnitId unit = job.add_unit(label, executor);
+        const miaow::UnitHandle unit = job.add_unit(label, executor);
         job.add_task(unit, "run", heat_config, tolerance_seconds);
     };
     run("in_process_0", cpp);

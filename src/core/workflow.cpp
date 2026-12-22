@@ -50,7 +50,7 @@ WorkflowChildId Workflow::submit_child(std::shared_ptr<Submission> submission) {
 }
 
 WorkflowChildId Workflow::submit(Job& job) {
-    job.validate_for_submission();
+    job.prepare_submission();
     return submit_child<JobRecord>(std::make_shared<Job>(std::move(job)));
 }
 
