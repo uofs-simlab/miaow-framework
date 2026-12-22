@@ -37,7 +37,7 @@ int main(int argc, char* argv[]) {
         std::vector<miaow::JobHandle> job_handles;
         job_handles.reserve(jobs.size());
         for (miaow::Job& job : jobs) {
-            job_handles.push_back(runtime.submit_job(std::move(job)));
+            job_handles.push_back(runtime.submit(job));
         }
 
         // Print each job's results and report failure if any task failed.

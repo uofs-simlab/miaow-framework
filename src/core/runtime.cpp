@@ -458,7 +458,7 @@ void Job::validate_for_submission() const {
     }
 }
 
-JobHandle Runtime::submit_job(Job job) const {
+JobHandle Runtime::submit(Job& job) const {
     if (!is_coordinator()) {
         throw std::logic_error("only the coordinator can submit jobs");
     }
@@ -482,8 +482,7 @@ JobHandle Runtime::submit_job(Job job) const {
     return handle;
 }
 
-WorkflowHandle
-Runtime::submit_workflow(std::unique_ptr<WorkflowController> controller) const {
+WorkflowHandle Runtime::submit(std::unique_ptr<WorkflowController>&& controller) const {
     if (!is_coordinator()) {
         throw std::logic_error("only the coordinator can submit workflows");
     }

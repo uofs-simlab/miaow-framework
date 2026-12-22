@@ -22,7 +22,7 @@ int main(int argc, char* argv[]) {
         miaow::Runtime runtime(registry, options);
 
         // Start the workflow, which submits both jobs during initialization
-        miaow::WorkflowHandle workflow_handle = runtime.submit_workflow(
+        miaow::WorkflowHandle workflow_handle = runtime.submit(
             std::make_unique<miaow::examples::workflow::TwoJobsController>(executor_id));
 
         // Wait outside the actor system until both jobs and their callbacks finish

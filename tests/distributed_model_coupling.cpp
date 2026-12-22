@@ -60,7 +60,7 @@ int main(int argc, char* argv[]) {
     const nlohmann::json config = nlohmann::json::object();
     const auto check_job = [&](miaow::Job job, miaow::ProcessRank source,
                                miaow::ProcessRank receiver) {
-        miaow::JobHandle handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle handle = runtime.submit(job);
         const miaow::JobRecord record = handle.get();
         if (!miaow::all_tasks_succeeded(record)) {
             miaow::print_job_summary(record);
@@ -93,7 +93,7 @@ int main(int argc, char* argv[]) {
         const miaow::SimulationUnitId receiver = job.add_unit("receiver", consumer, to);
         const miaow::TaskId id = job.add_task(source, "produce");
         job.add_task(receiver, "consume", miaow::output_of(id));
-        miaow::JobHandle handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle handle = runtime.submit(job);
         return miaow::all_tasks_succeeded(handle.get());
     };
 
@@ -118,7 +118,7 @@ int main(int argc, char* argv[]) {
         const miaow::TaskId first = job.add_task(unit, initialized, program);
         const miaow::TaskId second = job.add_task(unit, first, program);
         job.add_task(unit, second, "finalize");
-        miaow::JobHandle handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle handle = runtime.submit(job);
         return miaow::all_tasks_succeeded(handle.get()) ? 0 : 1;
     }
 

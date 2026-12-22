@@ -16,7 +16,7 @@ int main(int argc, char* argv[]) {
         miaow::Job job = miaow::tests::bmi_dispatch::make_job(registry, config);
         miaow::Runtime runtime(registry, runtime_options);
 
-        miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle job_handle = runtime.submit(job);
         const miaow::JobRecord record = job_handle.get();
 
         miaow::print_job_summary(record);

@@ -1043,10 +1043,17 @@ class Job {
 class Workflow {
   public:
     /// Submit a job with independent units and a runtime-wide JobId in its record.
-    WorkflowChildId submit_job(Job job);
+    WorkflowChildId submit(Job& job);
+    WorkflowChildId submit(Job&& job) {
+        return submit(job);
+    }
 
     /// Submit a child workflow with its own controller and local child IDs.
-    WorkflowChildId submit_workflow(std::unique_ptr<WorkflowController> controller);
+    WorkflowChildId submit(std::unique_ptr<WorkflowController>&& controller);
+    template <std::derived_from<WorkflowController> Controller>
+    WorkflowChildId submit(std::unique_ptr<Controller>& controller) {
+        return submit(std::move(controller));
+    }
 
     /// @cond
     Workflow(caf::event_based_actor* self, caf::actor orchestrator_actor,
@@ -1234,11 +1241,18 @@ class Runtime {
      * @return Handle for retrieving the completed job record.
      * @throws std::invalid_argument if the controller is null.
      */
-    JobHandle submit_job(Job job) const;
+    JobHandle submit(Job& job) const;
+    JobHandle submit(Job&& job) const {
+        return submit(job);
+    }
 
-    /// Submit a workflow and return a future for its output and elapsed time.
+    /// Consume a workflow controller and return a future for its output and elapsed time.
     /// @throws std::invalid_argument if controller is null.
-    WorkflowHandle submit_workflow(std::unique_ptr<WorkflowController> controller) const;
+    WorkflowHandle submit(std::unique_ptr<WorkflowController>&& controller) const;
+    template <std::derived_from<WorkflowController> Controller>
+    WorkflowHandle submit(std::unique_ptr<Controller>& controller) const {
+        return submit(std::move(controller));
+    }
 
     /// Absolute run directory on the coordinator, or empty when output is disabled
     /// or this process is not the coordinator.
@@ -1255,10 +1269,10 @@ class Runtime {
     void connect(std::uint16_t parent_port, TaskExecutorId executor);
     caf::actor process_manager_actor_;
 
-    // Application promises for root jobs submitted through Runtime::submit_job()
+    // Application promises for root jobs submitted through Runtime::submit()
     using PendingJobs = std::unordered_map<JobId, std::promise<JobRecord>>;
 
-    // Application promises for root workflows submitted through Runtime::submit_workflow()
+    // Application promises for root workflows submitted through Runtime::submit()
     using PendingWorkflows =
         std::unordered_map<core::WorkflowRequestId, std::promise<WorkflowRecord>>;
 
