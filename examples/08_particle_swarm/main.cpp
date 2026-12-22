@@ -170,8 +170,9 @@ class ParticleSwarmController final : public miaow::JobController {
 
             const miaow::UnitHandle unit =
                 job.add_unit("particle_" + std::to_string(id), objective_);
-            job.add_task(unit, "evaluate", particle.position[0], particle.position[1])
-                .request_output();
+            const miaow::TaskHandle evaluation =
+                job.add_task(unit, "evaluate", particle.position[0], particle.position[1]);
+            evaluation.request_output();
             ++submitted_;
         }
     }
@@ -194,7 +195,8 @@ class ParticleSwarmController final : public miaow::JobController {
             }
 
             // Unit IDs correspond to particle indices
-            const std::size_t id = completed_task.unit().id();
+            const miaow::UnitHandle unit = completed_task.unit();
+            const std::size_t id = unit.id();
             Particle& particle = swarm_[id];
 
             // Only one evaluation per particle is outstanding, so its stored position
@@ -208,7 +210,7 @@ class ParticleSwarmController final : public miaow::JobController {
                 particle.best_value = value;
                 particle.best_position = particle.position;
             }
-            particles_to_update.push_back(completed_task.unit());
+            particles_to_update.push_back(unit);
         }
 
         // Get the global best particle from the swarm
@@ -234,8 +236,10 @@ class ParticleSwarmController final : public miaow::JobController {
             update_particle(id, global_best);
 
             // Evaluate the new position using the same particle unit
-            job.add_task(unit, "evaluate", swarm_[id].position[0], swarm_[id].position[1])
-                .request_output();
+            const miaow::TaskHandle evaluation =
+                job.add_task(unit, "evaluate", swarm_[id].position[0],
+                             swarm_[id].position[1]);
+            evaluation.request_output();
             ++submitted_;
         }
 
