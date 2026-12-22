@@ -241,10 +241,6 @@ class SubprocessState {
     // Task payload retained until it is forwarded to the registered child
     std::optional<Task> active_task_;
 
-    // Keep instruction identities alive until the child model is finalized.
-    std::unordered_map<std::shared_ptr<const std::vector<BmiInstruction>>, std::size_t>
-        program_ids_;
-
     // Failure response retained until child cleanup finishes
     std::optional<TaskResult> result_waiting_for_stop_;
 
