@@ -70,7 +70,7 @@ inline std::vector<GreetingInput> parse_greetings(const nlohmann::json& config,
 
         // Preserve a missing message so the executor can report it as a task failure
         if (task.contains("message")) {
-            input.message = task.at("message").get<std::string>();
+            input.message.emplace(task.at("message"));
         }
         inputs.push_back(std::move(input));
     }

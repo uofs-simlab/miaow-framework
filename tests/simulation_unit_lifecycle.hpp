@@ -430,7 +430,7 @@ inline miaow::Job
 make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
          const std::filesystem::path& output_root,
          std::map<TaskId, caf::config_value>* observed_outputs = nullptr) {
-    const std::string scenario_name = config.at("scenario").get<std::string>();
+    const std::string scenario_name = config.at("scenario");
 
     // Select delivery policy without changing the scenario's workload
     const std::string policy_name = config.value("task_generation_policy", "asynchronous");
