@@ -13,10 +13,6 @@
 
 namespace miaow {
 
-namespace core {
-class SubprocessState;
-}
-
 /// Zero-based program input. Omitting the count selects the rest of the array.
 struct BmiInput {
     std::size_t index_;
@@ -74,7 +70,7 @@ class BmiProgram {
 
   private:
     friend BmiProgram cache_on_first_use(BmiProgram);
-    friend class core::SubprocessState;
+    friend class Job;
 
     std::shared_ptr<const std::vector<BmiInstruction>> instructions_;
     bool cache_on_first_use_{false};
