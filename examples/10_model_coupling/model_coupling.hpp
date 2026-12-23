@@ -66,7 +66,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
 
     // Declare the two model units
     miaow::Job job;
-    job.set_controller(std::make_unique<CouplingController>());
+    job.set_controller<CouplingController>();
     const miaow::UnitHandle source = job.add_unit(unit_labels[0], heat);
     const miaow::UnitHandle receiver = job.add_unit(unit_labels[1], heat);
 

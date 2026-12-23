@@ -7,7 +7,6 @@
 #include <array>
 #include <cstddef>
 #include <exception>
-#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -70,7 +69,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
     job.add_task(unit, "initialize", "../01_heat/data/configs/config_400x400.txt");
 
     // The controller submits the next operation after each successful completion
-    job.set_controller(std::make_unique<HeatStepController>());
+    job.set_controller<HeatStepController>();
     return job;
 }
 
