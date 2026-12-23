@@ -72,8 +72,8 @@ struct JobRecordChecker {
         }
         BOOST_REQUIRE_EQUAL(exit_code, test_case.value("exit_code", 0));
         if (test_case.contains("error")) {
-            BOOST_TEST(execution_error.find(test_case.at("error").get<std::string>()) !=
-                       std::string::npos);
+            const std::string expected_error = test_case.at("error");
+            BOOST_TEST(execution_error.find(expected_error) != std::string::npos);
         }
         if (!execution_error.empty()) {
             return;
@@ -88,13 +88,12 @@ struct JobRecordChecker {
 
     std::string operation(std::size_t id) const {
         const auto& profile = job_record.at("profile");
-        return profile.at("operations")
-            .at(profile.at("tasks").at(id).at(2).get<std::size_t>())
-            .get<std::string>();
+        const std::size_t operation_id = profile.at("tasks").at(id).at(2);
+        return profile.at("operations").at(operation_id);
     }
 
     std::size_t unit_id(std::size_t id) const {
-        return job_record.at("profile").at("tasks").at(id).at(1).get<std::size_t>();
+        return job_record.at("profile").at("tasks").at(id).at(1);
     }
 
     const nlohmann::json& unit(std::size_t id) const {
@@ -125,18 +124,16 @@ struct JobRecordChecker {
     // Preserve callback grouping, exactly-once delivery, and admission observations
     void check_lifecycle_observations(std::int64_t expected_unit_failure_count) const {
         const auto& output = job_record.at("output");
-        BOOST_TEST(output.at("rejected_closed_unit").get<bool>());
+        BOOST_TEST(output.at("rejected_closed_unit") == true);
         std::vector<std::size_t> reported_ids;
         std::int64_t unit_failure_count{0};
         nlohmann::json callbacks = nlohmann::json::array();
         for (const auto& callback : output.at("callbacks")) {
-            std::vector<std::size_t> task_ids;
-            for (const auto& id : callback.at("task_ids")) {
-                task_ids.push_back(id.get<std::size_t>());
-            }
+            std::vector<std::size_t> task_ids = callback.at("task_ids");
             std::sort(task_ids.begin(), task_ids.end());
             reported_ids.insert(reported_ids.end(), task_ids.begin(), task_ids.end());
-            unit_failure_count += callback.at("unit_failure_count").get<std::int64_t>();
+            const std::int64_t failures = callback.at("unit_failure_count");
+            unit_failure_count += failures;
             callbacks.push_back(
                 {{"task_ids", task_ids},
                  {"unit_failure_count", callback.at("unit_failure_count")}});
@@ -330,8 +327,8 @@ BOOST_FIXTURE_TEST_CASE(bmi_values, JobRecordChecker) {
             } else {
                 ++field_reads;
                 BOOST_REQUIRE_EQUAL(values.size(), 25);
-                const bool fortran = unit(id).at("label").get<std::string>().find(
-                                         "fortran") != std::string::npos;
+                const std::string label = unit(id).at("label");
+                const bool fortran = label.find("fortran") != std::string::npos;
                 for (std::size_t index = 0; index < values.size(); ++index) {
                     const double source = 0.1 * static_cast<double>(index);
                     const double expected =
@@ -358,7 +355,8 @@ BOOST_FIXTURE_TEST_CASE(bmi_cached_sequence, JobRecordChecker) {
 
 BOOST_FIXTURE_TEST_CASE(simulation_unit_task_dependencies, JobRecordChecker) {
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), 11);
-    const bool concurrent = test_case.at("max_workers").get<std::size_t>() > 1;
+    const std::size_t max_workers = test_case.at("max_workers");
+    const bool concurrent = max_workers > 1;
     const std::array<std::int64_t, 11> expected =
         concurrent ? std::array<std::int64_t, 11>{1, 10, 3, 2, 13, 0, 0, 0, 1, 4, 17}
                    : std::array<std::int64_t, 11>{1, 10, 2, 3, 12, 0, 0, 0, 1, 4, 16};
@@ -378,9 +376,9 @@ BOOST_FIXTURE_TEST_CASE(simulation_unit_task_dependencies, JobRecordChecker) {
     BOOST_TEST(result(7).message_ == "Dependency error: prerequisite task 6 failed");
     std::vector<std::size_t> reported;
     for (const auto& callback : job_record.at("output")) {
-        BOOST_TEST(callback.at("unit_failure_count").get<int>() == 0);
-        for (const auto& id : callback.at("task_ids")) {
-            reported.push_back(id.get<std::size_t>());
+        BOOST_TEST(callback.at("unit_failure_count") == 0);
+        for (std::size_t id : callback.at("task_ids")) {
+            reported.push_back(id);
         }
     }
     if (concurrent) {
@@ -429,7 +427,7 @@ BOOST_FIXTURE_TEST_CASE(bmi_lifecycle, JobRecordChecker) {
 }
 
 BOOST_FIXTURE_TEST_CASE(bmi_failure_recovery, JobRecordChecker) {
-    const std::string name = test_case.at("input").at("operation").get<std::string>();
+    const std::string name = test_case.at("input").at("operation");
     const std::size_t failure_task = name == "initialize" ? 0 : 1;
     const bool model_released = name == "initialize" || name == "finalize";
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), failure_task + 7);
@@ -442,8 +440,8 @@ BOOST_FIXTURE_TEST_CASE(bmi_failure_recovery, JobRecordChecker) {
         BOOST_TEST(dispatched(id));
         BOOST_TEST(unit_id(id) == unit_id(0));
     }
-    BOOST_TEST(result(failure_task).message_ ==
-               test_case.at("failure_message").get<std::string>());
+    const std::string failure_message = test_case.at("failure_message");
+    BOOST_TEST(result(failure_task).message_ == failure_message);
     for (std::size_t id : {failure_task + 1, failure_task + 2}) {
         BOOST_TEST(result(id).message_ ==
                    (model_released
@@ -463,7 +461,7 @@ BOOST_FIXTURE_TEST_CASE(bmi_failure_recovery, JobRecordChecker) {
         BOOST_TEST(counts.at("finalizations") ==
                    (index == 0 && name == "initialize" ? 0 : 1));
         BOOST_TEST(counts.at("destructions") == 1);
-        BOOST_TEST(counts.at("exception_destroyed_before_model").get<bool>() ==
+        BOOST_TEST(counts.at("exception_destroyed_before_model") ==
                    (index == 0 && model_released));
         BOOST_TEST(counts.at("updates") == (index == 1 || name == "update" ? 1 : 0));
         BOOST_TEST(counts.at("queries") ==
@@ -518,7 +516,7 @@ BOOST_FIXTURE_TEST_CASE(simulation_unit_replacement_after_failure, JobRecordChec
     }
     BOOST_TEST(dispatched(0));
     BOOST_TEST(!dispatched(1));
-    BOOST_TEST(output.at("failed_unit_matches_target").get<bool>());
+    BOOST_TEST(output.at("failed_unit_matches_target") == true);
     BOOST_TEST(output.at("failed_tasks_reported_with_unit_failure") == 2);
     const std::array expected_counts{1, 1, 2, 2};
     for (std::size_t id = 2; id < record.task_records_.size(); ++id) {
@@ -531,7 +529,7 @@ BOOST_FIXTURE_TEST_CASE(simulation_unit_replacement_after_failure, JobRecordChec
     BOOST_TEST(unit_id(0) != unit_id(3));
     BOOST_TEST(unit_id(2) != unit_id(3));
     BOOST_TEST(unit(0).at("label") == unit(3).at("label"));
-    BOOST_TEST(output.at("replacement_has_new_id").get<bool>());
+    BOOST_TEST(output.at("replacement_has_new_id") == true);
 }
 
 BOOST_FIXTURE_TEST_CASE(subprocess_launch_failure, JobRecordChecker) {
@@ -544,7 +542,7 @@ BOOST_FIXTURE_TEST_CASE(subprocess_launch_failure, JobRecordChecker) {
 BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), 4);
     check_lifecycle_observations(1);
-    const bool cleanup_finished = test_case.at("cleanup_finished").get<bool>();
+    const bool cleanup_finished = test_case.at("cleanup_finished");
     for (std::size_t id : {1, 2}) {
         BOOST_TEST((result(id).status_ == miaow::TaskStatus::failed));
         BOOST_TEST(result(id).message_.find("request_timeout") != std::string::npos);
@@ -562,8 +560,8 @@ BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {
     BOOST_TEST(caf::get<std::int64_t>(outputs.at(3)) == 1);
     BOOST_TEST(unit_id(3) != unit_id(0));
     const auto& output = job_record.at("output");
-    BOOST_TEST(output.at("child_reaped_before_callback").get<bool>());
-    BOOST_TEST(output.at("other_task_waited_for_shutdown").get<bool>());
+    BOOST_TEST(output.at("child_reaped_before_callback") == true);
+    BOOST_TEST(output.at("other_task_waited_for_shutdown") == true);
     const auto directory = record_path.parent_path().parent_path() / "shutdown";
     BOOST_TEST(std::filesystem::exists(directory / "call_finished"));
     BOOST_TEST(std::filesystem::exists(directory / "cleanup_started"));
@@ -607,10 +605,10 @@ BOOST_FIXTURE_TEST_CASE(expected_failure, JobRecordChecker) {
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), expected.size());
     for (std::size_t id = 0; id < expected.size(); ++id) {
         const auto& reference = expected.at(id);
-        BOOST_TEST(miaow::task_status_to_string(result(id).status_) ==
-                   reference.at("status").get<std::string>());
-        BOOST_TEST(result(id).message_.find(reference.at("message").get<std::string>()) !=
-                   std::string::npos);
+        const std::string status = reference.at("status");
+        const std::string message = reference.at("message");
+        BOOST_TEST(miaow::task_status_to_string(result(id).status_) == status);
+        BOOST_TEST(result(id).message_.find(message) != std::string::npos);
         BOOST_TEST(dispatched(id) == reference.value("dispatched", true));
     }
 }

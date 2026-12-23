@@ -20,8 +20,7 @@ inline nlohmann::json check_job_record(const miaow::JobRecord& record,
     std::ifstream input{record_path};
     const nlohmann::json job_record = nlohmann::json::parse(input);
     BOOST_TEST(job_record.at("job_id").is_number_unsigned());
-    BOOST_TEST(job_record.at("miaow_version").get<std::string>() ==
-               miaow::core::build_version);
+    BOOST_TEST(job_record.at("miaow_version") == miaow::core::build_version);
     BOOST_TEST(job_record.at("summary").at("task_count") == record.task_records_.size());
     const auto& profile = job_record.at("profile");
     const std::vector<std::string> columns{"task_id",
@@ -39,7 +38,7 @@ inline nlohmann::json check_job_record(const miaow::JobRecord& record,
         const miaow::TaskRecord& result = *record.task_records_.at(id);
         const auto& row = profile.at("tasks").at(id);
         BOOST_TEST(row.at(0).is_number_unsigned());
-        BOOST_TEST(row.at(0).get<std::size_t>() == id);
+        BOOST_TEST(row.at(0) == id);
         BOOST_TEST(row.at(1).is_number_unsigned());
         BOOST_TEST(row.at(3) == miaow::task_status_to_string(result.status_));
         const miaow::TaskTiming& timing = record.task_timings_.at(id);
