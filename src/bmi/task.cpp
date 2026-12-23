@@ -18,21 +18,27 @@ namespace miaow {
 
 namespace {
 
-// Read a complete variable or selected indices into a copied list of its native type
+// The BMI byte count describes the full variable, even for indexed transfers.
 template <class Value>
-void get_value(bmi_api::Bmi& model, const std::string& name,
-               caf::config_value::list& output, std::vector<int>* indices) {
+std::size_t value_count(bmi_api::Bmi& model, const std::string& name,
+                        const std::vector<int>* indices) {
     const int item_size = model.GetVarItemsize(name);
     const int byte_count = model.GetVarNbytes(name);
     if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
         throw std::runtime_error("variable metadata does not match its native type");
     }
-    const std::size_t count =
-        indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+    return indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+}
+
+// Read a complete variable or selected indices into a copied list of its native type
+template <class Value>
+void get_value(bmi_api::Bmi& model, const std::string& name,
+               caf::config_value::list& output, std::vector<int>* indices) {
+    const std::size_t count = value_count<Value>(model, name, indices);
     std::vector<Value> values(count);
     if (indices) {
         model.GetValueAtIndices(name, values.data(), indices->data(),
-                                static_cast<int>(indices->size()));
+                                static_cast<int>(count));
     } else {
         model.GetValue(name, values.data());
     }
@@ -48,18 +54,15 @@ void get_value(bmi_api::Bmi& model, const std::string& name,
     }
 }
 
-// Write a complete variable after checking the input against its native BMI type
+// Convert to the native BMI type for both whole-variable and indexed writes.
 template <class Value>
 void set_value(bmi_api::Bmi& model, const std::string& name,
-               std::span<const caf::config_value> input) {
-    const int item_size = model.GetVarItemsize(name);
-    const int byte_count = model.GetVarNbytes(name);
-    if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
-        throw std::runtime_error("variable metadata does not match its native type");
-    }
-    std::vector<Value> values(static_cast<std::size_t>(byte_count / item_size));
+               std::span<const caf::config_value> input, std::vector<int>* indices) {
+    const std::size_t count = value_count<Value>(model, name, indices);
+    std::vector<Value> values(count);
     if (input.size() != values.size()) {
-        throw std::runtime_error("value count does not match the variable size");
+        throw std::runtime_error(indices ? "value count does not match the index count"
+                                         : "value count does not match the variable size");
     }
     for (std::size_t index = 0; index < values.size(); ++index) {
         if constexpr (std::is_integral_v<Value>) {
@@ -81,7 +84,12 @@ void set_value(bmi_api::Bmi& model, const std::string& name,
             values[index] = static_cast<Value>(value);
         }
     }
-    model.SetValue(name, values.data());
+    if (indices) {
+        model.SetValueAtIndices(name, indices->data(), static_cast<int>(count),
+                                values.data());
+    } else {
+        model.SetValue(name, values.data());
+    }
 }
 
 // Select the same native types for individual calls and program instructions.
@@ -106,9 +114,10 @@ void read_variable(bmi_api::Bmi& model, const std::string& name,
 }
 
 void write_variable(bmi_api::Bmi& model, const std::string& name,
-                    std::span<const caf::config_value> input) {
+                    std::span<const caf::config_value> input,
+                    std::vector<int>* indices = nullptr) {
     with_variable_type(model, name,
-                       [&]<class Value> { set_value<Value>(model, name, input); });
+                       [&]<class Value> { set_value<Value>(model, name, input, indices); });
 }
 
 // Borrow slices until the call returns.
@@ -125,18 +134,46 @@ std::span<const caf::config_value> input_values(std::span<const caf::config_valu
                                      input.count_.value_or(std::dynamic_extent));
 }
 
+std::span<const caf::config_value>
+setter_values(std::span<const caf::config_value> inputs,
+              const std::variant<BmiInput, caf::config_value::list>& values) {
+    if (const auto* input = std::get_if<BmiInput>(&values)) {
+        return input_values(inputs, *input);
+    }
+    return std::get<caf::config_value::list>(values);
+}
+
+// BMI takes a mutable index buffer even for literal indices in an immutable program.
+std::vector<int> program_indices(std::span<const caf::config_value> inputs,
+                                 const std::variant<BmiInput, std::vector<int>>& indices) {
+    if (const auto* literal = std::get_if<std::vector<int>>(&indices)) {
+        return *literal;
+    }
+    const auto values = input_values(inputs, std::get<BmiInput>(indices));
+    std::vector<int> result;
+    result.reserve(values.size());
+    for (const caf::config_value& value : values) {
+        const caf::expected<int> index = caf::get_as<int>(value);
+        if (!index) {
+            throw std::runtime_error(caf::to_string(index.error()));
+        }
+        result.push_back(*index);
+    }
+    return result;
+}
+
 void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
                      std::span<const caf::config_value> inputs,
                      caf::config_value::list& output, std::string_view& operation) {
     for (const BmiInstruction& instruction : program.instructions()) {
         if (const auto* setter = std::get_if<BmiSetValue>(&instruction)) {
             operation = "set_value";
-            if (const auto* input = std::get_if<BmiInput>(&setter->values_)) {
-                write_variable(model, setter->name_, input_values(inputs, *input));
-            } else {
-                write_variable(model, setter->name_,
-                               std::get<caf::config_value::list>(setter->values_));
-            }
+            write_variable(model, setter->name_, setter_values(inputs, setter->values_));
+        } else if (const auto* indexed = std::get_if<BmiSetValueAtIndices>(&instruction)) {
+            operation = "set_value_at_indices";
+            std::vector<int> indices = program_indices(inputs, indexed->indices_);
+            write_variable(model, indexed->name_, setter_values(inputs, indexed->values_),
+                           &indices);
         } else if (std::holds_alternative<BmiUpdate>(instruction)) {
             operation = "update";
             model.Update();
@@ -145,22 +182,9 @@ void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
             read_variable(model, getter->name_, output);
         } else {
             operation = "get_value_at_indices";
-            const auto& indexed = std::get<BmiGetValueAtIndices>(instruction);
-            std::vector<int> indices;
-            if (const auto* input = std::get_if<BmiInput>(&indexed.indices_)) {
-                const auto values = input_values(inputs, *input);
-                indices.reserve(values.size());
-                for (const caf::config_value& value : values) {
-                    const caf::expected<int> index = caf::get_as<int>(value);
-                    if (!index) {
-                        throw std::runtime_error(caf::to_string(index.error()));
-                    }
-                    indices.push_back(*index);
-                }
-            } else {
-                indices = std::get<std::vector<int>>(indexed.indices_);
-            }
-            read_variable(model, indexed.name_, output, &indices);
+            const auto& read = std::get<BmiGetValueAtIndices>(instruction);
+            std::vector<int> indices = program_indices(inputs, read.indices_);
+            read_variable(model, read.name_, output, &indices);
         }
     }
 }
