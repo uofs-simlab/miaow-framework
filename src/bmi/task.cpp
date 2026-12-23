@@ -18,21 +18,27 @@ namespace miaow {
 
 namespace {
 
-// Read a complete variable or selected indices into a copied list of its native type
+// The BMI byte count describes the full variable, even for indexed transfers.
 template <class Value>
-void get_value(bmi_api::Bmi& model, const std::string& name,
-               caf::config_value::list& output, std::vector<int>* indices) {
+std::size_t value_count(bmi_api::Bmi& model, const std::string& name,
+                        const std::vector<int>* indices) {
     const int item_size = model.GetVarItemsize(name);
     const int byte_count = model.GetVarNbytes(name);
     if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
         throw std::runtime_error("variable metadata does not match its native type");
     }
-    const std::size_t count =
-        indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+    return indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+}
+
+// Read a complete variable or selected indices into a copied list of its native type
+template <class Value>
+void get_value(bmi_api::Bmi& model, const std::string& name,
+               caf::config_value::list& output, std::vector<int>* indices) {
+    const std::size_t count = value_count<Value>(model, name, indices);
     std::vector<Value> values(count);
     if (indices) {
         model.GetValueAtIndices(name, values.data(), indices->data(),
-                                static_cast<int>(indices->size()));
+                                static_cast<int>(count));
     } else {
         model.GetValue(name, values.data());
     }
@@ -52,13 +58,7 @@ void get_value(bmi_api::Bmi& model, const std::string& name,
 template <class Value>
 void set_value(bmi_api::Bmi& model, const std::string& name,
                std::span<const caf::config_value> input, std::vector<int>* indices) {
-    const int item_size = model.GetVarItemsize(name);
-    const int byte_count = model.GetVarNbytes(name);
-    if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
-        throw std::runtime_error("variable metadata does not match its native type");
-    }
-    const std::size_t count =
-        indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+    const std::size_t count = value_count<Value>(model, name, indices);
     std::vector<Value> values(count);
     if (input.size() != values.size()) {
         throw std::runtime_error(indices ? "value count does not match the index count"
