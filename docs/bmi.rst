@@ -60,7 +60,7 @@ These dependencies require successful predecessors. If an operation fails, its d
 
 The bundled subprocess worker retains one ``DynamicBmiTaskExecutor`` in each unit's child process and supports the same operations and task payloads.
 
-The exposed individual operations are ``initialize``, ``update``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries and indexed writes are not exposed as task operations. ``get_current_time`` returns a scalar double in ``TaskResult::output_``, in the model's native time units.
+The exposed individual operations are ``initialize``, ``update``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries are unavailable. Indexed writes are available through BMI programs. ``get_current_time`` returns a scalar double in ``TaskResult::output_``, in the model's native time units.
 
 The executor retains the model until finalization and can initialize a fresh model afterward. Dynamic models retain their loaded plugin for that lifetime. Updates, time queries, value access, and finalization require an initialized model. ``run`` and a second ``initialize`` are rejected while a model is retained. Clock tolerance applies only to complete runs.
 
@@ -86,7 +86,7 @@ For either read operation, a controller that needs the list calls ``job.request_
 
 BMI metadata selects a native ``float``, ``double``, or ``int`` buffer. Setters require CAF real elements for floating-point variables and CAF integer elements for integers. Reads represent floats exactly as doubles; writes to float variables apply normal rounding. Finite values outside the float range and integers outside the native int range are rejected. NaN and infinity are preserved.
 
-Item sizes must match the native type, byte counts must be non-negative multiples of the item size, and setter lists must match the element count. Unsupported types or inconsistent metadata fail the task. The Fortran bridge translates ``real``/``float`` to ``float``, ``integer``/``int`` to ``int``, and ``double``/``float64``/``double precision`` to ``double``.
+Item sizes must match the native type, byte counts must be non-negative multiples of the item size, and whole-variable setter lists must match the element count. Unsupported types or inconsistent metadata fail the task. The Fortran bridge translates ``real``/``float`` to ``float``, ``integer``/``int`` to ``int``, and ``double``/``float64``/``double precision`` to ``double``.
 
 BMI programs
 ------------
@@ -106,6 +106,8 @@ A ``miaow::BmiProgram`` holds an immutable list of typed instructions. A single 
        miaow::output_of(temperatures));  // Input 0
 
 ``BmiInput{0}`` selects the entire first input. ``BmiInput{0, offset, count}`` selects a contiguous slice starting at a zero-based offset. Omitting the count selects the remaining elements. A setter can also take a literal numeric vector. Both forms use the same native conversions as individual BMI tasks.
+
+``BmiSetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}, miaow::BmiInput{0}}`` writes the three values from input 0 to the selected elements and leaves other elements unchanged. Indices are zero-based. Supply a ``BmiInput`` instead of the index vector to select different elements on each call. The number of values must match the number of indices. The bundled dynamic Fortran bridge returns BMI failure for indexed writes.
 
 ``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, build a local ``std::vector<miaow::BmiInstruction>`` in a loop. A function returning ``miaow::BmiProgram`` can use ``return instructions;`` to move the vector into the program. Passing a named vector to ``cache_on_first_use()`` copies its instructions unless you pass ``std::move(instructions)``.
 

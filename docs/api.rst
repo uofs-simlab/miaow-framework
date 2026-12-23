@@ -128,6 +128,9 @@ BMI programs
 .. doxygenstruct:: miaow::BmiSetValue
    :members:
 
+.. doxygenstruct:: miaow::BmiSetValueAtIndices
+   :members:
+
 .. doxygenstruct:: miaow::BmiUpdate
 
 .. doxygenstruct:: miaow::BmiGetValue
