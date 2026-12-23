@@ -49,9 +49,27 @@ struct BmiGetValueAtIndices {
     std::variant<BmiInput, std::vector<int>> indices_;
 };
 
+/// Write one value per index, in the order supplied by the caller.
+struct BmiSetValueAtIndices {
+    std::string name_;
+    std::variant<BmiInput, std::vector<int>> indices_;
+    std::variant<BmiInput, caf::config_value::list> values_;
+
+    BmiSetValueAtIndices() = default;
+    BmiSetValueAtIndices(std::string name, std::variant<BmiInput, std::vector<int>> indices,
+                         BmiInput input)
+        : name_(std::move(name)), indices_(std::move(indices)), values_(input) {}
+
+    template <class Value>
+    BmiSetValueAtIndices(std::string name, std::variant<BmiInput, std::vector<int>> indices,
+                         const std::vector<Value>& values)
+        : name_(std::move(name)), indices_(std::move(indices)),
+          values_(caf::config_value::list(values.begin(), values.end())) {}
+};
+
 /// One operation in a serial BMI program.
-using BmiInstruction =
-    std::variant<BmiSetValue, BmiUpdate, BmiGetValue, BmiGetValueAtIndices>;
+using BmiInstruction = std::variant<BmiSetValue, BmiUpdate, BmiGetValue,
+                                    BmiGetValueAtIndices, BmiSetValueAtIndices>;
 
 /// Immutable instructions executed in order as one task on an initialized model.
 /// Copies share their instructions and retain the same cache identity.
@@ -113,6 +131,11 @@ template <class Inspector> bool inspect(Inspector& f, BmiGetValue& op) {
 
 template <class Inspector> bool inspect(Inspector& f, BmiGetValueAtIndices& op) {
     return f.object(op).fields(f.field("name", op.name_), f.field("indices", op.indices_));
+}
+
+template <class Inspector> bool inspect(Inspector& f, BmiSetValueAtIndices& op) {
+    return f.object(op).fields(f.field("name", op.name_), f.field("indices", op.indices_),
+                               f.field("values", op.values_));
 }
 
 } // namespace miaow
