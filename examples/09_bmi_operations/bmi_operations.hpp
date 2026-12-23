@@ -22,28 +22,21 @@ namespace miaow::examples::bmi_operations {
 // Advance one heat model through two updates, querying time between operations
 class HeatStepController final : public miaow::JobController {
   public:
-    explicit HeatStepController(miaow::SimulationUnitId unit) : unit_{unit} {}
-
-    // Initializing the controller initializes the simulation unit
-    void initialize(miaow::Job& job) override {
-        job.add_task(unit_, "initialize", "../01_heat/data/configs/config_400x400.txt");
-    }
-
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
         if (!failed_units.empty()) {
             job.fail(failed_units.front().reason_);
             return;
         }
-        const miaow::TaskId task_id = completed_task_ids.back();
-        const miaow::TaskRecord& result = *job.record(task_id);
+        const miaow::TaskHandle& completed_task = completed_tasks.back();
+        const miaow::TaskRecord& result = *job.record(completed_task);
         if (result.status_ != miaow::TaskStatus::succeeded) {
             return;
         }
 
         // Retain the sampled model times as the controller's scientific output
-        if (job.task(task_id).operation_ == "get_current_time") {
-            times_.push_back(job.output(task_id));
+        if (job.task(completed_task).operation_ == "get_current_time") {
+            times_.push_back(job.output(completed_task));
         }
 
         // Each completion enables exactly one dependent operation
@@ -52,9 +45,9 @@ class HeatStepController final : public miaow::JobController {
                                         "get_current_time", "finalize"};
         if (next_operation_ < operations.size()) {
             const std::string operation = operations[next_operation_++];
-            const miaow::TaskId next = job.add_task(unit_, operation);
+            const miaow::TaskHandle next = job.add_task(completed_task.unit(), operation);
             if (operation == "get_current_time") {
-                job.request_output(next);
+                next.request_output();
             }
         }
     }
@@ -64,7 +57,6 @@ class HeatStepController final : public miaow::JobController {
     }
 
   private:
-    miaow::SimulationUnitId unit_{0};
     std::size_t next_operation_{0};
     caf::config_value::list times_;
 };
@@ -74,10 +66,11 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
     const miaow::TaskExecutorId heat =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
     miaow::Job job;
-    const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
-    job.set_controller(std::make_unique<HeatStepController>(unit));
+    const miaow::UnitHandle unit = job.add_unit("heat", heat);
+    job.add_task(unit, "initialize", "../01_heat/data/configs/config_400x400.txt");
 
     // The controller submits the next operation after each successful completion
+    job.set_controller(std::make_unique<HeatStepController>());
     return job;
 }
 

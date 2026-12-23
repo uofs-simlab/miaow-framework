@@ -197,12 +197,12 @@ Runtime::~Runtime() {
     }
 }
 
-Job::Job() = default;
+Job::Job() : graph_(std::make_shared<core::TaskGraph>()) {}
 Job::~Job() = default;
 Job::Job(Job&&) = default;
 Job& Job::operator=(Job&&) = default;
 
-void JobController::callback(Job& job, std::span<const TaskId>,
+void JobController::callback(Job& job, std::span<const TaskHandle>,
                              std::span<const UnitFailure> failed_units) {
     // If any units failed, mark the job as failed and return immediately
     if (!failed_units.empty()) {
@@ -211,19 +211,53 @@ void JobController::callback(Job& job, std::span<const TaskId>,
 }
 
 void SingleTaskPerUnitController::callback(Job& job,
-                                           std::span<const TaskId> completed_task_ids,
+                                           std::span<const TaskHandle> completed_tasks,
                                            std::span<const UnitFailure> failed_units) {
     if (!failed_units.empty()) {
         job.fail(failed_units.front().reason_);
         return;
     }
 
-    for (TaskId task_id : completed_task_ids) {
-        job.remove_unit(job.task(task_id).unit_id_);
+    for (const TaskHandle& task : completed_tasks) {
+        job.remove_unit(task.unit());
     }
 }
 
-TaskId Job::add_task(Task task) {
+void Job::require_setup() const {
+    if (!graph_ || graph_->submitted_) {
+        throw std::logic_error("job setup has ended");
+    }
+}
+
+void Job::require_access() const {
+    if (!graph_) {
+        throw std::logic_error("job has been moved or submitted");
+    }
+    graph_->require_access();
+}
+
+TaskId TaskHandle::id_for(const std::weak_ptr<core::TaskGraph>& owner) const {
+    if (unit_.owner_.expired() || unit_.owner_.owner_before(owner) ||
+        owner.owner_before(unit_.owner_)) {
+        throw std::invalid_argument("task handle must belong to this job");
+    }
+    return id_;
+}
+
+std::shared_ptr<core::TaskGraph> TaskHandle::graph() const {
+    auto graph = unit_.owner_.lock();
+    if (!graph) {
+        throw std::logic_error("task handle has expired");
+    }
+    graph->require_access();
+    return graph;
+}
+
+TaskHandle Job::add_task(Task task) {
+    require_access();
+    if (task.owner_.lock() != graph_) {
+        throw std::invalid_argument("task target must belong to this job");
+    }
     if (task.unit_id_ >= units_.size()) {
         throw std::invalid_argument("task target must be an existing unit in this job");
     }
@@ -239,7 +273,7 @@ TaskId Job::add_task(Task task) {
             task.dependencies_.push_back(producer);
         }
     }
-    const TaskId task_id = static_cast<TaskId>(tasks_.size());
+    const TaskId task_id = static_cast<TaskId>(graph_->tasks_.size());
     for (TaskId dependency : task.dependencies_) {
         if (dependency >= task_id) {
             throw std::invalid_argument("cannot add task " + std::to_string(task_id) +
@@ -253,7 +287,8 @@ TaskId Job::add_task(Task task) {
         if (argument_index >= task.args_.size()) {
             throw std::invalid_argument("task output reference must name an argument");
         }
-        if (units_[tasks_[producer].unit_id_].state_ != UnitState::accepting_tasks) {
+        if (units_[graph_->tasks_[producer].unit_id_].state_ !=
+            UnitState::accepting_tasks) {
             throw std::invalid_argument(
                 "task output reference names a closed producer unit");
         }
@@ -261,53 +296,62 @@ TaskId Job::add_task(Task task) {
             throw std::invalid_argument("task output reference names released data");
         }
     }
-    tasks_.push_back(std::move(task));
-    task_records_.emplace_back();
+    graph_->tasks_.push_back(std::move(task));
+    graph_->task_records_.emplace_back();
     task_data_released_.push_back(false);
-    task_timings_.emplace_back();
+    graph_->task_timings_.emplace_back();
 
     // Include accepted inputs before controller-added tasks are prepared for dispatch
-    for (const auto& reference : tasks_.back().output_references_) {
+    for (const auto& reference : graph_->tasks_.back().output_references_) {
         ++unfinished_output_references_[reference.second];
     }
-    return task_id;
+    return TaskHandle{UnitHandle{graph_, graph_->tasks_.back().unit_id_}, task_id};
 }
 
-const Task& Job::task(TaskId task_id) const {
-    return tasks_.at(task_id);
+const Task& Job::task(const TaskHandle& handle) const {
+    const TaskId task_id = handle.id_for(graph_);
+    return graph_->tasks_.at(task_id);
 }
 
-const std::optional<TaskRecord>& Job::record(TaskId task_id) const {
-    return task_records_.at(task_id);
+const std::optional<TaskRecord>& Job::record(const TaskHandle& handle) const {
+    const TaskId task_id = handle.id_for(graph_);
+    return graph_->task_records_.at(task_id);
 }
 
-void Job::request_output(TaskId task_id) {
-    Task& task = tasks_.at(task_id);
-    if (task_timings_[task_id].dispatch_offset_ns_ >= 0 || task_records_[task_id]) {
+void TaskHandle::request_output() const {
+    const auto owner = graph();
+    Task& task = owner->tasks_.at(id_);
+    if (owner->task_timings_[id_].dispatch_offset_ns_ >= 0 || owner->task_records_[id_]) {
         throw std::logic_error("request_output must precede dispatch");
     }
     task.deliver_output_to_job_ = true;
 }
 
-const caf::config_value& Job::output(TaskId task_id) const {
+const caf::config_value& Job::output(const TaskHandle& handle) const {
+    const TaskId task_id = handle.id_for(graph_);
     static const caf::config_value empty;
     // Check the ID separately because a valid task can have no collected output.
-    (void)tasks_.at(task_id);
+    (void)graph_->tasks_.at(task_id);
     const auto found = collected_outputs_.find(task_id);
     return found == collected_outputs_.end() ? empty : found->second;
 }
 
-void Job::release_task_data(TaskId task_id) {
+void Job::release_task_data(const TaskHandle& handle) {
+    require_access();
+    release_task_data_by_id(handle.id_for(graph_));
+}
+
+void Job::release_task_data_by_id(TaskId task_id) {
     if (!self_) {
         throw std::logic_error("Job::release_task_data requires a running controller hook");
     }
-    std::optional<TaskRecord>& result = task_records_.at(task_id);
+    std::optional<TaskRecord>& result = graph_->task_records_.at(task_id);
     if (!result) {
         throw std::logic_error("task data can only be released after completion");
     }
 
     // Keep the result present so completion and success dependencies still work
-    Task& task = tasks_[task_id];
+    Task& task = graph_->tasks_[task_id];
     std::vector<caf::config_value>{}.swap(task.args_);
     task.program_.reset();
     std::vector<TaskId>{}.swap(task.dependencies_);
@@ -324,26 +368,48 @@ void Job::release_task_data(TaskId task_id) {
     }
 }
 
-void Job::release_after(TaskId producer, TaskId consumer) {
-    release_after(producer, std::vector<TaskId>{consumer});
+void TaskHandle::release_after(const TaskHandle& consumer) const {
+    const auto owner = graph();
+    owner->deferred_releases_.emplace_back(id_, std::vector<TaskId>{
+                                                    consumer.id_for(unit_.owner_)});
 }
 
-void Job::release_after(TaskId producer, std::vector<TaskId> consumers) {
-    deferred_releases_.emplace_back(producer, std::move(consumers));
+void TaskHandle::release_after(const std::vector<TaskHandle>& consumers) const {
+    const auto owner = graph();
+    std::vector<TaskId> ids;
+    ids.reserve(consumers.size());
+    for (const TaskHandle& consumer : consumers) {
+        ids.push_back(consumer.id_for(unit_.owner_));
+    }
+    owner->deferred_releases_.emplace_back(id_, std::move(ids));
 }
 
-TaskTiming Job::timing(TaskId task_id) const {
-    return task_timings_.at(task_id);
+void TaskHandle::release_on_completion() const {
+    graph()->deferred_releases_.emplace_back(id_, std::vector<TaskId>{});
 }
 
-const std::string& Job::unit_label(SimulationUnitId unit_id) const {
+TaskTiming Job::timing(const TaskHandle& handle) const {
+    const TaskId task_id = handle.id_for(graph_);
+    return graph_->task_timings_.at(task_id);
+}
+
+const std::string& Job::unit_label(const UnitHandle& unit) const {
+    if (!graph_ || unit.owner_.lock() != graph_) {
+        throw std::invalid_argument("unit handle must belong to this job");
+    }
+    const SimulationUnitId unit_id = unit.id_;
     if (unit_id >= units_.size()) {
         throw std::invalid_argument("unit ID must name an existing unit in this job");
     }
     return units_[unit_id].feature_id_;
 }
 
-void Job::remove_unit(SimulationUnitId unit_id) {
+void Job::remove_unit(const UnitHandle& handle) {
+    require_access();
+    if (handle.owner_.lock() != graph_) {
+        throw std::invalid_argument("unit handle must belong to this job");
+    }
+    const SimulationUnitId unit_id = handle.id_;
     if (!self_) {
         throw std::logic_error("Job::remove_unit requires a running controller hook");
     }
@@ -359,11 +425,13 @@ void Job::remove_unit(SimulationUnitId unit_id) {
 }
 
 void Job::set_controller(std::unique_ptr<JobController> controller) {
+    require_setup();
     job_controller_ = std::move(controller);
 }
 
 // Prepare unit state without constructing an executor or starting an actor
-SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_id) {
+UnitHandle Job::add_unit(std::string feature_id, TaskExecutorId executor_id) {
+    require_access();
     if (feature_id.empty()) {
         throw std::invalid_argument("unit feature_id must not be empty");
     }
@@ -379,17 +447,19 @@ SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_i
     const SimulationUnitId unit_id = static_cast<SimulationUnitId>(units_.size());
     units_.emplace_back(
         UnitBinding{std::move(feature_id), executor_id, caf::actor{}, std::nullopt});
-    return unit_id;
+    return UnitHandle{graph_, unit_id};
 }
 
-void Job::validate_for_submission() const {
+void Job::prepare_submission() {
+    require_setup();
     if (!job_controller_) {
         throw std::invalid_argument("Runtime requires a non-null JobController");
     }
+    graph_->submitted_ = true;
 }
 
-JobHandle Runtime::submit_job(Job job) const {
-    job.validate_for_submission();
+JobHandle Runtime::submit(Job& job) const {
+    job.prepare_submission();
     const JobId job_id = next_job_id_.fetch_add(1, std::memory_order_relaxed);
 
     // Create a promise/future pair for this submitted job
@@ -409,8 +479,7 @@ JobHandle Runtime::submit_job(Job job) const {
     return handle;
 }
 
-WorkflowHandle
-Runtime::submit_workflow(std::unique_ptr<WorkflowController> controller) const {
+WorkflowHandle Runtime::submit(std::unique_ptr<WorkflowController>&& controller) const {
     if (!controller) {
         throw std::invalid_argument("Runtime requires a non-null WorkflowController");
     }

@@ -456,12 +456,12 @@ These cases use ``tests/simulation_unit_lifecycle.hpp``. In the four removal cas
    * - `miaow_simulation_unit_release_after`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Sends one task's output to two consumers and schedules its release with ``release_after()``.
+       Sends one task's output to two consumers and schedules its release with ``producer.release_after({first, second})``.
      - Both consumers receive the original value. The controller reads it in the last consumer's completion callback and returns it in ``JobRecord::output_``. At finalization, ``job.output(producer)`` is null and the producer's ``TaskRecord`` retains its success status.
    * - `miaow_simulation_unit_release_after_first_consumer`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Queues two consumers of the same output with one worker slot and asynchronous callbacks. The second depends on the first. The job schedules release with ``release_after(producer, first)``.
+       Queues two consumers of the same output with one worker slot and asynchronous callbacks. The second depends on the first. The job schedules release with ``producer.release_after(first)``.
      - The first consumer returns 1. The second fails before dispatch with a dependency error reporting that the output was released. At finalization, ``job.output(producer)`` is null.
    * - `miaow_simulation_unit_executor_reports_receiver_down`_
      - `simulation_unit_lifecycle.hpp`_

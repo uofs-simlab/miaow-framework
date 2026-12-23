@@ -6,7 +6,7 @@ MIAOW's actor hierarchy draws on the design that `Klenk and Spiteri (2024) <http
 Orchestration model
 -------------------
 
-A ``Job`` groups simulation units, tasks to execute on them, and a controller that can add work in response to results. An application can submit a job directly with ``Runtime::submit_job()``.
+A ``Job`` groups simulation units, tasks to execute on them, and a controller that can add work in response to results. An application can submit a job directly with ``Runtime::submit()``.
 
 Workflows are optional layers of coordination above jobs. A ``Workflow`` can submit jobs and use their results to decide what to run next. It can also submit other workflows, allowing multiple levels of coordination within the same runtime.
 
@@ -23,13 +23,13 @@ A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process
 Workflow execution
 ------------------
 
-Submit a controller with ``Runtime::submit_workflow()`` and use the returned ``WorkflowHandle`` to retrieve a ``WorkflowRecord`` or observe an exception. The record contains the controller's final ``caf::config_value`` in ``output_`` and elapsed seconds in ``run_time_``. The controller submits child jobs or workflows, processes their results, and can submit further children in response.
+Submit a controller with ``Runtime::submit()`` and use the returned ``WorkflowHandle`` to retrieve a ``WorkflowRecord`` or observe an exception. The record contains the controller's final ``caf::config_value`` in ``output_`` and elapsed seconds in ``run_time_``. The controller submits child jobs or workflows, processes their results, and can submit further children in response.
 
 Workflow timing uses ``std::chrono::steady_clock`` from workflow actor startup through controller finalization, including child execution, resource waits, and callbacks. It excludes delivery of the final record to the submitter.
 
 The workflow actor calls these controller methods serially.
 
-- ``initialize(Workflow&)`` submits the initial children using ``submit_job()`` or ``submit_workflow()``. Each call returns a ``WorkflowChildId`` immediately, identifying a direct child job or workflow within that parent workflow. Both kinds of child share the parent's ID sequence, which is independent of the runtime-wide ``JobId`` assigned to each job. The controller can use the ID to associate each completion with its submitted child.
+- ``initialize(Workflow&)`` submits the initial children using ``submit()``. Each call returns a ``WorkflowChildId`` immediately, identifying a direct child job or workflow within that parent workflow. Both kinds of child share the parent's ID sequence, which is independent of the runtime-wide ``JobId`` assigned to each job. The controller can use the ID to associate each completion with its submitted child.
 - ``callback(Workflow&, WorkflowChildId, const JobResult&)`` receives a completed job. The overload taking ``const WorkflowResult&`` receives a completed workflow. The controller can submit more children from either callback. Result references are borrowed for the duration of the callback.
 - ``finalize()`` returns the workflow's structured output once all children have finished and the last call to ``initialize()`` or ``callback()`` has returned. A workflow with no children finalizes after initialization. The default returns a null ``caf::config_value``.
 
@@ -45,7 +45,11 @@ A caller declares units, assigns tasks to them, and submits the job through ``Ru
 Simulation units
 ^^^^^^^^^^^^^^^^
 
-``job.add_unit(feature_id, executor_id)`` declares a simulation unit and returns a zero-based ``SimulationUnitId``. Task and unit IDs are local to their job; callers must use them with the job that assigned them. IDs remain valid across job moves and additions, and unit IDs are never reused within a job. The feature ID labels the scientific unit; the executor ID selects its registered executor.
+``job.add_unit(feature_id, executor_id)`` returns a ``UnitHandle``. The feature ID labels the scientific unit and the executor ID selects its registered executor. Each unit has a zero-based ID that the job never reuses.
+
+``runtime.submit(job)`` and ``workflow.submit(job)`` take ownership of the job, even when called with a named variable. Submitting a workflow transfers ownership of its controller in the same way. A submitted job cannot be submitted again.
+
+Unit and task handles can be copied into a controller before submission. They remain valid across job moves and do not keep the job alive. Once submitted, only the job's own controller can change its tasks, during ``initialize()`` or ``callback()``. Calling a handle's mutation methods outside those calls after submission or after the job expires throws ``std::logic_error``.
 
 Unit labels must be nonempty, contain no path separators, and be unique among units accepting work. ``add_unit()`` checks these rules before admitting the unit.
 
@@ -54,12 +58,12 @@ For example, with an executor registered as ``executor`` that accepts an operati
 .. code-block:: cpp
 
    miaow::Job job;
-   const miaow::SimulationUnitId a = job.add_unit("A", executor);
-   const miaow::SimulationUnitId b = job.add_unit("B", executor);
+   const miaow::UnitHandle a = job.add_unit("A", executor);
+   const miaow::UnitHandle b = job.add_unit("B", executor);
    job.add_task(a, "increment", 2);
    job.add_task(b, "increment", 1);
    job.add_task(a, "increment", 3);
-   miaow::JobHandle result = runtime.submit_job(std::move(job));
+   miaow::JobHandle result = runtime.submit(job);
 
 .. _task-execution:
 
@@ -98,33 +102,33 @@ Task dependencies and output references
 Declaring prerequisites
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-``Job::add_task()`` returns a zero-based ``TaskId`` that indexes the task definition, completion record, and timing. Controller callbacks receive these same IDs. A ``JobId`` identifies a submitted job within its runtime.
+``Job::add_task()`` returns a ``TaskHandle``. Controller callbacks receive handles for completed tasks. Use ``task.id()`` for the zero-based index in the job record and ``task.unit()`` for the target unit. A ``JobId`` identifies a submitted job within its runtime.
 
 - Add tasks before submission or from ``JobController::initialize()`` or ``JobController::callback()``. Each task's arguments and dependencies are fixed when it is added.
 - Add each prerequisite first. ``Job::add_task()`` throws ``std::invalid_argument`` if a prerequisite ID does not name an earlier task. This ordering prevents cycles.
-- Use IDs from the same job. A ``TaskId`` contains no job identity.
+- Use handles from the same job. Passing a handle from a different job throws ``std::invalid_argument``, even when both jobs assigned the same numeric ID.
 
-For explicit prerequisites, pass a task ID or a vector of task IDs before the operation name. An ``output_of()`` argument also makes its producer a prerequisite.
+For explicit prerequisites, pass a task handle or a vector of task handles before the operation name. A ``producer.output()`` argument also makes its producer a prerequisite.
 
 .. code-block:: cpp
 
    // No dependencies
-   const miaow::TaskId source_update = job.add_task(source, "update");
+   const miaow::TaskHandle source_update = job.add_task(source, "update");
 
    // One dependency: the source update
-   const miaow::TaskId source_get_value =
+   const miaow::TaskHandle source_get_value =
        job.add_task(source, source_update, "get_value", source_variable);
 
    // Wait for the preceding receiver task and the producer of the input value
    job.add_task(receiver, previous_receiver_task,
-                "set_value", receiver_variable, miaow::output_of(source_get_value));
+                "set_value", receiver_variable, source_get_value.output());
 
 Dispatch and prerequisite failures
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-A task can dispatch once all its prerequisites have succeeded and its unit is available. Each unit executes one task at a time. If an earlier ``update`` is waiting on another unit, a later ``get_current_time`` on the same model can run first. To query the time after that update, pass the update's task ID as a prerequisite.
+A task can dispatch once all its prerequisites have succeeded and its unit is available. Each unit executes one task at a time. If an earlier ``update`` is waiting on another unit, a later ``get_current_time`` on the same model can run first. To query the time after that update, pass the update's task handle as a prerequisite.
 
-If a prerequisite fails, its dependents fail before dispatch. The failure propagates to tasks that depend on them. The controller receives the completion IDs under its callback policy and can submit recovery or finalization tasks without the failed prerequisite. A finalizer that fails before dispatch has never called the model's cleanup code.
+If a prerequisite fails, its dependents fail before dispatch. The failure propagates to tasks that depend on them. The controller receives the completed task handles under its callback policy and can submit recovery or finalization tasks without the failed prerequisite. A finalizer that fails before dispatch has never called the model's cleanup code.
 
 .. mermaid:: diagrams/task_dependencies.mmd
    :name: task-dispatch-diagram
@@ -134,9 +138,9 @@ If a prerequisite fails, its dependents fail before dispatch. The failure propag
 Passing another task's output as an argument
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``miaow::output_of(producer_id)`` returns a ``TaskOutputReference`` for the producer's complete ``TaskResult::output_``. The task constructor records the argument position and producer ID in ``Task::output_references_``. ``Job::add_task()`` adds the producer to the task's prerequisites and rejects producer IDs that do not name earlier tasks or references with invalid argument positions.
+``producer.output()`` returns a ``TaskOutputReference`` for the producer's complete ``TaskResult::output_``. The task constructor records the argument position and producer ID in ``Task::output_references_``. ``Job::add_task()`` adds the producer to the task's prerequisites and rejects producer IDs that do not name earlier tasks or references with invalid argument positions.
 
-For example, ``job.add_task(unit, "sum", miaow::output_of(producer_id), 3)`` waits for ``producer_id`` to succeed. If the producer returns ``42``, the executor receives ``42`` and the literal ``3`` as the two arguments to ``"sum"``.
+For example, ``job.add_task(unit, "sum", producer.output(), 3)`` waits for ``producer`` to succeed. If the producer returns ``42``, the executor receives ``42`` and the literal ``3`` as the two arguments to ``"sum"``.
 
 #. Before reporting completion, the producing ``SimulationUnit`` stores ``TaskResult::output_`` in ``task_outputs_`` under the producer task ID. Later tasks on that unit store their outputs under their own IDs.
 #. For each entry in ``Task::output_references_``, ``Job::dispatch_tasks()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.
@@ -149,13 +153,23 @@ Releasing task data and removing simulation units
 Use the running ``Job&`` supplied to the controller. Unit removal can be requested in ``initialize()`` or ``callback()``. Release task data in ``callback()`` once the task has a completion record. Calling either method before submission throws ``std::logic_error``.
 
 - ``job.release_task_data(producer)`` releases one completed task's data. New references to its output are rejected. Queued consumers that require the output fail before dispatch. A dispatched consumer may still be fetching the output, so the producing unit keeps it until those consumers finish or fail.
-- ``job.remove_unit(unit_id)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
+- ``job.remove_unit(unit)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
 
 In-process BMI tasks share immutable instructions. For subprocess execution, the job tracks programs marked with ``cache_on_first_use()`` separately for each simulation unit. On first dispatch, ``Job::UnitBinding`` assigns an ID and the job sends it with the instructions and current inputs. The unit forwards this payload to its worker, where ``BmiTaskExecutor`` retains the program after successful execution.
 
 The job confirms the ID when the unit reports success. Later dispatches to that unit send only the ID and current inputs. A failed first attempt leaves the instructions in the next request. Each unit handles one request at a time, so caching needs no registration task or additional dependency. Releasing task data leaves the program available. Finalization clears both mappings, and the job drops its mapping when the unit terminates.
 
-A controller can release the producer's data in the final consumer's completion callback.
+When the final consumer is known, schedule release while building the job. The job checks for completed producers and consumers after controller callbacks and at job completion.
+
+.. code-block:: cpp
+
+   const miaow::TaskHandle forcing = job.add_task(reader, "read");
+   const miaow::TaskHandle runoff = job.add_task(model, "simulate", forcing.output());
+   forcing.release_after(runoff);
+
+Use ``producer.release_after({first, second})`` to wait for both consumers. Use ``initialization.release_on_completion()`` for a task whose output no later task needs. These calls leave ordering dependencies intact. The job cannot infer whether a future callback will add another consumer.
+
+A controller can also release the producer's data directly in the final consumer's completion callback.
 
 .. code-block:: cpp
 
@@ -174,7 +188,7 @@ The task ID continues to index the same entries. The following fields remain all
 Job lifecycle
 ^^^^^^^^^^^^^
 
-After submission, the job actor calls ``initialize()``, prepares accepted tasks, and dispatches ready work. It stores each completion as a ``TaskRecord`` by task ID and delivers completion IDs under the controller's callback policy.
+After submission, the job actor calls ``initialize()``, prepares accepted tasks, and dispatches ready work. It stores each completion as a ``TaskRecord`` by task ID and delivers completed task handles under the controller's callback policy.
 
 The sequence below shows one job with one unit. Open arrowheads are asynchronous CAF messages; dashed arrows are replies or termination notifications; filled arrowheads are local calls, actor creation, or labelled OS signals:
 
@@ -194,7 +208,7 @@ The following controller hooks run serially inside the job actor:
 
 - ``initialize(Job&)`` runs once before initial dispatch, and may declare units and add tasks alongside caller-provided work. If the job has no tasks after initialization, it calls ``finalize()`` and returns empty result and timing vectors.
 
-- ``callback(Job&, completed_task_ids, failed_units)`` receives new completion IDs and unit failures. The controller may append tasks or declare, remove, or replace units. The job waits for the callback to return before dispatching any tasks it added.
+- ``callback(Job&, completed_tasks, failed_units)`` receives new completed task handles and unit failures. The controller may append tasks or declare, remove, or replace units. The job waits for the callback to return before dispatching any tasks it added.
 
 - ``finalize()`` runs once when creating the final job record, after units have shut down. It returns structured job output and also runs for empty jobs and job timeouts.
 
@@ -210,7 +224,7 @@ Each ``JobController`` selects a ``TaskGenerationPolicy`` through its constructo
 - ``asynchronous`` (default): call ``callback()`` after a task succeeds or fails, or a unit fails.
 - ``batch_synchronous``: call ``callback()`` after every task in the current batch has a success or failure result and no task from that batch is still running. Caller-provided tasks and tasks added during initialization form the first batch; tasks added by each callback form the next batch.
 
-Both policies deliver each completion ID once, in completion order, through ``std::span<const TaskId> completed_task_ids``. Unit loss can deliver several IDs in one callback. The span is borrowed for the call.
+Both policies deliver each completed task handle once, in completion order, through ``std::span<const TaskHandle> completed_tasks``. Unit loss can deliver several handles in one callback. The span is borrowed for the call.
 
 Lookups work as soon as tasks and units are added. Task additions can invalidate definition and result references; unit additions can invalidate label references. Whole-job timeouts finalize unfinished results without invoking another callback.
 
@@ -252,7 +266,7 @@ An executable supplies the computation that runs in the child. MIAOW provides a 
        registry.add_subprocess("/path/to/my_worker");
 
    miaow::Job job;
-   const miaow::SimulationUnitId unit = job.add_unit("custom", custom_executor_id);
+   const miaow::UnitHandle unit = job.add_unit("custom", custom_executor_id);
    job.add_task(unit, "run", "input");
 
 The executable links against MIAOW and supplies a callable accepting ``const Task&`` and returning ``TaskResult`` or ``caf::result<TaskResult>``. Plain ``TaskResult`` callbacks convert implicitly to the worker's result type. ``run_subprocess_worker()`` registers the worker with the parent and invokes this callable serially for each task it receives:
@@ -291,7 +305,7 @@ Task and unit failures
 
 An operation failure produces a failed ``TaskResult``; the unit remains available for later tasks. A ``UnitFailure`` means that the unit can no longer execute tasks. Failure to construct an executor, unexpected actor termination, and task timeout can cause a unit failure. For a ``SubprocessTaskExecutor``, failure to start the child or unexpected child termination also causes a unit failure.
 
-``UnitFailure`` includes ``unit_id_`` and a message describing the cause. Its running and queued tasks each receive one failed record. An idle unit can fail without producing a task record.
+``UnitFailure`` includes the unit handle ``unit_`` and a message describing the cause. Its running and queued tasks each receive one failed record. An idle unit can fail without producing a task record.
 
 The callback receives the affected records and the ``UnitFailure`` together. Asynchronous policy reports the failure without waiting for other tasks; batch policy waits until no tasks from the batch remain queued or running. The default controller fails the job. A custom controller may continue other units, remove the failed unit, or construct a replacement. MIAOW does not recreate failed units or retry their tasks automatically. Replacement BMI units start without an initialized model.
 
@@ -327,18 +341,18 @@ Results and records
 Indexed task records
 ^^^^^^^^^^^^^^^^^^^^
 
-``Job::record(task_id)`` returns a ``const std::optional<TaskRecord>&``. The optional is empty until the job records the task's success or failure. It then holds the task's status, message, and artifact paths. The first recorded completion is final, even if a later reply arrives. The final ``JobRecord::task_records_`` contains a ``TaskRecord`` for every accepted task, in task-ID order. To read a requested output value during execution, use ``Job::output(task_id)``.
+``Job::record(task)`` returns a ``const std::optional<TaskRecord>&``. The optional is empty until the job records the task's success or failure. It then holds the task's status, message, and artifact paths. The first recorded completion is final, even if a later reply arrives. The final ``JobRecord::task_records_`` contains a ``TaskRecord`` for every accepted task, in task-ID order. To read a requested output value during execution, use ``Job::output(task)``.
 
-``Job::task(task_id)`` returns the task definition by reference. ``Job::timing(task_id)`` returns its timing offsets by value. An invalid task ID causes any of these lookups to throw ``std::out_of_range``. Adding tasks can invalidate references borrowed from ``Job::task()`` or ``Job::record()``.
+``Job::task(task)`` returns the task definition by reference. ``Job::timing(task)`` returns its timing offsets by value. An expired or foreign handle causes these lookups to throw ``std::invalid_argument``. Adding tasks can invalidate references borrowed from ``Job::task()`` or ``Job::record()``.
 
-``Job::task(task_id).unit_id_`` identifies the target, including when the task never dispatches. ``Job::unit_label(unit_id)`` returns its label after removal. Replacements may reuse a label but receive a new unit ID. Removal immediately closes the unit to new tasks and new references to its outputs. It destroys the executor and its snapshots after the unit's accepted tasks and their accepted output consumers finish or fail.
+``task.unit()`` identifies the target, including when the task never dispatches. ``Job::unit_label(unit)`` returns its label after removal. Replacements may reuse a label but receive a new unit ID. Removal immediately closes the unit to new tasks and new references to its outputs. It destroys the executor and its snapshots after the unit's accepted tasks and their accepted output consumers finish or fail.
 
 ``Task::task_output_dir_`` is an optional application-supplied artifact directory. MIAOW preserves it when accepting and dispatching tasks but does not create it. Executors control model-output paths and create any directories they need. Artifact paths returned in ``TaskRecord::artifact_paths_`` are recorded without modification.
 
 Task timing
 ^^^^^^^^^^^
 
-``TaskTiming`` stores dispatch and first terminal-result offsets from job start in signed 64-bit nanoseconds, using ``std::chrono::steady_clock``. Timing collection is always enabled. ``Job::timing(task_id)`` returns a ``TaskTiming`` value; ``JobRecord::task_timings_`` indexes timings by task ID. An offset of ``-1`` denotes an event that has not occurred. Nanoseconds specify storage units, not measurement accuracy.
+``TaskTiming`` stores dispatch and first terminal-result offsets from job start in signed 64-bit nanoseconds, using ``std::chrono::steady_clock``. Timing collection is always enabled. ``Job::timing(task)`` returns a ``TaskTiming`` value; ``JobRecord::task_timings_`` indexes timings by task ID. An offset of ``-1`` denotes an event that has not occurred. Nanoseconds specify storage units, not measurement accuracy.
 
 Subtract dispatch from completion only when both offsets are available. This duration includes scheduling, communication, and subprocess startup or cleanup before the result is recorded. A task that fails before dispatch has a completion offset but no duration. A timeout can be recorded before an in-process worker finishes cleanup; that worker continues to occupy capacity until termination.
 
@@ -347,7 +361,7 @@ The profile exports offsets as integer nanoseconds, with JSON ``null`` for unava
 Structured output
 ^^^^^^^^^^^^^^^^^
 
-An executor returns a ``TaskResult`` containing its completion record and structured output. A controller that needs the value calls ``job.request_output(id)`` before dispatch. The completion callback can then read ``job.output(id)``. An unfinished, unrequested, released, or explicitly null output reads as null. To expose a value after the job ends, the controller returns it from ``finalize()``.
+An executor returns a ``TaskResult`` containing its completion record and structured output. A controller that needs the value calls ``task.request_output()`` before dispatch. The completion callback can then read ``job.output(task)``. An unfinished, unrequested, released, or explicitly null output reads as null. To expose a value after the job ends, the controller returns it from ``finalize()``.
 
 ``JobController::finalize()`` supplies ``JobRecord::output_``, which is null by default.
 

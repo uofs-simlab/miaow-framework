@@ -42,7 +42,7 @@ class ParentWorkflowController final : public miaow::WorkflowController {
         : child_(std::move(child)) {}
 
     void initialize(miaow::Workflow& workflow) override {
-        workflow.submit_workflow(std::move(child_));
+        workflow.submit(child_);
     }
 
   private:
@@ -56,9 +56,9 @@ class SingleJobWorkflowController final : public miaow::WorkflowController {
         : job_(std::move(job)), child_(std::move(child)) {}
 
     void initialize(miaow::Workflow& workflow) override {
-        workflow.submit_job(std::move(job_));
+        workflow.submit(job_);
         if (child_) {
-            workflow.submit_workflow(std::move(child_));
+            workflow.submit(child_);
         }
     }
 
@@ -116,7 +116,7 @@ BOOST_AUTO_TEST_CASE(workflow) {
             std::chrono::steady_clock::now());
     miaow::tests::WorkflowRecordChecker checker;
     miaow::Runtime runtime(registry, options);
-    miaow::WorkflowHandle workflow_handle = runtime.submit_workflow(checker.observe(
+    miaow::WorkflowHandle workflow_handle = runtime.submit(checker.observe(
         std::make_unique<miaow::examples::workflow::TwoJobsController>(executor_id)));
     const miaow::WorkflowRecord record = workflow_handle.get();
 
@@ -150,12 +150,12 @@ BOOST_AUTO_TEST_CASE(workflow_shutdown_with_active_and_queued_roots) {
     std::promise<void> release;
     std::future<void> entered_future = entered.get_future();
     auto runtime = std::make_unique<miaow::Runtime>(registry, options);
-    miaow::WorkflowHandle active_workflow = runtime->submit_workflow(
+    miaow::WorkflowHandle active_workflow = runtime->submit(
         std::make_unique<GatedWorkflowController>(entered, release.get_future()));
     entered_future.wait();
-    miaow::JobHandle queued_job = runtime->submit_job(miaow::Job{});
+    miaow::JobHandle queued_job = runtime->submit(miaow::Job{});
     miaow::WorkflowHandle queued_workflow =
-        runtime->submit_workflow(std::make_unique<miaow::WorkflowController>());
+        runtime->submit(std::make_unique<miaow::WorkflowController>());
 
     // All member calls have finished before another thread takes ownership for teardown
     std::thread shutdown(
@@ -179,8 +179,8 @@ BOOST_AUTO_TEST_CASE(workflow_nested_completion) {
     miaow::tests::WorkflowRecordChecker parent_checker;
     miaow::tests::WorkflowRecordChecker child_checker;
     miaow::Runtime runtime(registry);
-    miaow::WorkflowHandle handle = runtime.submit_workflow(
-        parent_checker.observe(std::make_unique<ParentWorkflowController>(
+    miaow::WorkflowHandle handle =
+        runtime.submit(parent_checker.observe(std::make_unique<ParentWorkflowController>(
             child_checker.observe(std::make_unique<miaow::WorkflowController>()))));
     const miaow::WorkflowRecord record = handle.get();
 
@@ -205,12 +205,12 @@ BOOST_AUTO_TEST_CASE(workflow_nested_failure) {
         registry.add<GatedTaskExecutor>(&sibling_entered,
                                         release_sibling.get_future().share());
     miaow::Job sibling;
-    const miaow::SimulationUnitId unit = sibling.add_unit("sibling", executor);
+    const miaow::UnitHandle unit = sibling.add_unit("sibling", executor);
     sibling.add_task(unit, "wait");
 
     miaow::Runtime runtime(registry, options);
     miaow::WorkflowHandle handle =
-        runtime.submit_workflow(std::make_unique<SingleJobWorkflowController>(
+        runtime.submit(std::make_unique<SingleJobWorkflowController>(
             std::move(sibling),
             std::make_unique<FailingWorkflowController>(sibling_entered.get_future(),
                                                         child_failing)));
@@ -244,8 +244,8 @@ BOOST_AUTO_TEST_CASE(workflow_output_retention) {
 
     const auto run_workflow = [&] {
         miaow::Runtime runtime(registry, options);
-        miaow::WorkflowHandle handle = runtime.submit_workflow(
-            std::make_unique<SingleJobWorkflowController>(miaow::Job{}));
+        miaow::WorkflowHandle handle =
+            runtime.submit(std::make_unique<SingleJobWorkflowController>(miaow::Job{}));
         (void)handle.get();
     };
 

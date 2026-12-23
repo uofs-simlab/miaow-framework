@@ -21,7 +21,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
 
     // Queue one complete model run on the heat unit
     miaow::Job job;
-    const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
+    const miaow::UnitHandle unit = job.add_unit("heat", heat);
     job.add_task(unit, "run", "./data/configs/config_400x400.txt");
 
     return job;

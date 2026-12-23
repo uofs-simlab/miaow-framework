@@ -146,7 +146,7 @@ inline void setup_dispatch(miaow::Job& job, miaow::TaskExecutorRegistry& registr
         job.add_task(std::move(first_task));
         job.add_task(std::move(run_task));
     };
-    const miaow::SimulationUnitId static_unit = job.add_unit("static", static_bmi);
+    const miaow::UnitHandle static_unit = job.add_unit("static", static_bmi);
     add_operation_pair(miaow::Task{static_unit, "run", init_config});
 
     // Exercise both plugins in-process and in their unit-owned subprocesses
@@ -155,7 +155,7 @@ inline void setup_dispatch(miaow::Job& job, miaow::TaskExecutorRegistry& registr
         for (bool fortran : {false, true}) {
             const miaow::TaskExecutorId executor =
                 register_heat(registry, subprocess, fortran);
-            const miaow::SimulationUnitId unit =
+            const miaow::UnitHandle unit =
                 job.add_unit(mode + (fortran ? "1" : "0"), executor);
             add_operation_pair(miaow::Task{unit, "run", init_config});
         }
@@ -174,8 +174,7 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
     } else {
         executor = registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
     }
-    const miaow::SimulationUnitId unit =
-        job.add_unit(dynamic ? "dynamic" : "static", executor);
+    const miaow::UnitHandle unit = job.add_unit(dynamic ? "dynamic" : "static", executor);
 
     // No model is initialized, so this update must fail
     job.add_task(unit, "update");
@@ -189,8 +188,8 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
     job.add_task(unit, "run", init_config);
 
     // Rejected calls must preserve the active model and its current time
-    const miaow::TaskId time_after_update = job.add_task(unit, "get_current_time");
-    job.request_output(time_after_update);
+    const miaow::TaskHandle time_after_update = job.add_task(unit, "get_current_time");
+    time_after_update.request_output();
 
     // Finalization ends the session; another update must fail
     job.add_task(unit, "finalize");
@@ -198,8 +197,8 @@ inline void setup_lifecycle(miaow::Job& job, miaow::TaskExecutorRegistry& regist
 
     // A fresh session starts at time zero and can be finalized normally
     job.add_task(unit, "initialize", init_config);
-    const miaow::TaskId initial_time = job.add_task(unit, "get_current_time");
-    job.request_output(initial_time);
+    const miaow::TaskHandle initial_time = job.add_task(unit, "get_current_time");
+    initial_time.request_output();
     job.add_task(unit, "finalize");
 }
 
@@ -210,7 +209,7 @@ inline void setup_recovery(miaow::Job& job, std::unique_ptr<JobController>& cont
     auto calls = std::make_shared<std::vector<ModelCalls>>();
     const miaow::TaskExecutorId throwing_bmi =
         registry.add<miaow::StaticBmiTaskExecutor<ThrowingBmiHeat>>(calls, operation);
-    const miaow::SimulationUnitId unit = job.add_unit("throwing", throwing_bmi);
+    const miaow::UnitHandle unit = job.add_unit("throwing", throwing_bmi);
     controller = std::make_unique<BmiFailureController>(calls);
 
     // The first instance throws during initialization or the selected later call
@@ -231,32 +230,32 @@ inline void setup_recovery(miaow::Job& job, std::unique_ptr<JobController>& cont
     // this model, without retrying finalization of the first instance.
     job.add_task(unit, "initialize", init_config);
     job.add_task(unit, "update");
-    const miaow::TaskId time_after_recovery = job.add_task(unit, "get_current_time");
-    job.request_output(time_after_recovery);
+    const miaow::TaskHandle time_after_recovery = job.add_task(unit, "get_current_time");
+    time_after_recovery.request_output();
 }
 
 // Finalize each model after its last value task is recorded, including failed tasks
 class BmiValuesController final : public miaow::JobController {
   public:
-    explicit BmiValuesController(std::vector<miaow::TaskId> terminal_task_ids)
-        : terminal_task_ids_(std::move(terminal_task_ids)) {}
+    explicit BmiValuesController(std::vector<miaow::TaskHandle> terminal_tasks)
+        : terminal_tasks_(std::move(terminal_tasks)) {}
 
-    void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
+    void callback(miaow::Job& job, std::span<const miaow::TaskHandle> completed_tasks,
                   std::span<const miaow::UnitFailure> failed_units) override {
         if (!failed_units.empty()) {
             job.fail(failed_units.front().reason_);
             return;
         }
-        for (miaow::TaskId task_id : completed_task_ids) {
-            if (std::find(terminal_task_ids_.begin(), terminal_task_ids_.end(), task_id) !=
-                terminal_task_ids_.end()) {
-                job.add_task(job.task(task_id).unit_id_, "finalize");
+        for (const miaow::TaskHandle& completed_task : completed_tasks) {
+            if (std::find(terminal_tasks_.begin(), terminal_tasks_.end(), completed_task) !=
+                terminal_tasks_.end()) {
+                job.add_task(completed_task.unit(), "finalize");
             }
         }
     }
 
   private:
-    std::vector<miaow::TaskId> terminal_task_ids_;
+    std::vector<miaow::TaskHandle> terminal_tasks_;
 };
 
 // Transfer double snapshots into C++ and Fortran models through every execution path
@@ -266,23 +265,24 @@ inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& contro
     const std::string temperature = "plate_surface__temperature";
     const miaow::TaskExecutorId static_bmi =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
-    const miaow::SimulationUnitId source = job.add_unit("static", static_bmi);
-    const miaow::TaskId initialized = job.add_task(source, "initialize", init_config);
+    const miaow::UnitHandle source = job.add_unit("static", static_bmi);
+    const miaow::TaskHandle initialized = job.add_task(source, "initialize", init_config);
     caf::config_value::list field;
     for (std::size_t index = 0; index < 25; ++index) {
         field.emplace_back(0.1 * static_cast<double>(index));
     }
-    const miaow::TaskId written =
+    const miaow::TaskHandle written =
         job.add_task(source, initialized, "set_value", temperature, std::move(field));
-    const miaow::TaskId snapshot = job.add_task(source, written, "get_value", temperature);
+    const miaow::TaskHandle snapshot =
+        job.add_task(source, written, "get_value", temperature);
 
-    job.request_output(snapshot);
+    snapshot.request_output();
 
     // Reject a short buffer and block its consumer, then explicitly release the model
-    const miaow::TaskId wrong_size =
+    const miaow::TaskHandle wrong_size =
         job.add_task(source, snapshot, "set_value", temperature,
                      caf::config_value::list{caf::config_value{1.0}});
-    std::vector<miaow::TaskId> terminal_task_ids{
+    std::vector<miaow::TaskHandle> terminal_tasks{
         job.add_task(source, wrong_size, "get_value", temperature)};
 
     for (bool subprocess : {false, true}) {
@@ -290,30 +290,31 @@ inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& contro
         for (bool fortran : {false, true}) {
             const miaow::TaskExecutorId executor =
                 register_heat(registry, subprocess, fortran);
-            const miaow::SimulationUnitId unit =
+            const miaow::UnitHandle unit =
                 job.add_unit(mode + (fortran ? "fortran" : "cpp"), executor);
-            const miaow::TaskId ready = job.add_task(unit, "initialize", init_config);
-            const miaow::TaskId transferred =
-                job.add_task(unit, std::vector<miaow::TaskId>{ready, snapshot}, "set_value",
-                             temperature, miaow::output_of(snapshot));
-            miaow::TaskId last = job.add_task(unit, transferred, "get_value", temperature);
-            job.request_output(last);
+            const miaow::TaskHandle ready = job.add_task(unit, "initialize", init_config);
+            const miaow::TaskHandle transferred =
+                job.add_task(unit, std::vector<miaow::TaskHandle>{ready, snapshot},
+                             "set_value", temperature, snapshot.output());
+            miaow::TaskHandle last =
+                job.add_task(unit, transferred, "get_value", temperature);
+            last.request_output();
             if (fortran) {
                 const std::string identification = "model__identification_number";
                 last = job.add_task(unit, last, "set_value", identification,
                                     caf::config_value::list{caf::config_value{42}});
                 last = job.add_task(unit, last, "get_value", identification);
-                job.request_output(last);
+                last.request_output();
                 last = job.add_task(
                     unit, last, "set_value", identification,
                     caf::config_value::list{caf::config_value{
                         static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1}});
                 last = job.add_task(unit, last, "get_value", identification);
             }
-            terminal_task_ids.push_back(last);
+            terminal_tasks.push_back(last);
         }
     }
-    controller = std::make_unique<BmiValuesController>(std::move(terminal_task_ids));
+    controller = std::make_unique<BmiValuesController>(std::move(terminal_tasks));
 }
 
 inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& registry,
@@ -321,8 +322,8 @@ inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& 
     const miaow::TaskExecutorId executor =
         registry.add_bmi_subprocess(miaow::DynamicBmiBackend::cpp,
                                     MIAOW_CPP_HEAT_PLUGIN_PATH);
-    const miaow::SimulationUnitId unit = job.add_unit("cpp", executor);
-    const miaow::TaskId initialized = job.add_task(unit, "initialize", init_config);
+    const miaow::UnitHandle unit = job.add_unit("cpp", executor);
+    const miaow::TaskHandle initialized = job.add_task(unit, "initialize", init_config);
 
     // Write the field from an input slice, then read in the requested index order
     const std::string temperature = "plate_surface__temperature";
@@ -334,10 +335,11 @@ inline void setup_cached_sequence(miaow::Job& job, miaow::TaskExecutorRegistry& 
         values.push_back(static_cast<double>(index));
     }
     // Start with zeros so the ordered read must reflect the second input.
-    const miaow::TaskId first =
+    const miaow::TaskHandle first =
         job.add_task(unit, initialized, program, std::vector<double>(values.size(), 0.0));
-    const miaow::TaskId executed = job.add_task(unit, first, program, std::move(values));
-    job.request_output(executed);
+    const miaow::TaskHandle executed =
+        job.add_task(unit, first, program, std::move(values));
+    executed.request_output();
     job.add_task(unit, executed, "finalize");
 }
 

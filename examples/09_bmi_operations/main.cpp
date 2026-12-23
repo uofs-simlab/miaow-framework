@@ -20,7 +20,7 @@ int main(int argc, char* argv[]) {
         miaow::Job job = miaow::examples::bmi_operations::make_job(registry);
         miaow::Runtime runtime(registry, runtime_options);
 
-        miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle job_handle = runtime.submit(job);
         const miaow::JobRecord job_record = job_handle.get();
 
         miaow::print_job_summary(job_record);
