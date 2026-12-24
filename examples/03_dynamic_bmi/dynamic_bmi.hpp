@@ -6,8 +6,6 @@
 
 #include <exception>
 #include <string>
-#include <vector>
-#include <utility>
 
 #include "miaow.hpp"
 #include "miaow_bmi.hpp"
@@ -30,33 +28,28 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
         config.value("time_step_tolerance_seconds",
                      miaow::default_bmi_time_step_tolerance_seconds);
 
-    // Register in-process and subprocess execution
-    const miaow::TaskExecutorId dynamic_bmi = registry.add<miaow::DynamicBmiTaskExecutor>();
-    const miaow::TaskExecutorId subprocess_bmi =
-        registry.add_subprocess(miaow::bmi_subprocess_executable_path());
+    // Each plugin runs in the parent and in a dedicated subprocess.
+    using miaow::DynamicBmiBackend;
+    using miaow::DynamicBmiTaskExecutor;
+    const miaow::TaskExecutorId cpp =
+        registry.add<DynamicBmiTaskExecutor>(DynamicBmiBackend::cpp, cpp_heat_plugin_path);
+    const miaow::TaskExecutorId fortran =
+        registry.add<DynamicBmiTaskExecutor>(DynamicBmiBackend::fortran,
+                                             fortran_heat_plugin_path);
+    const miaow::TaskExecutorId cpp_child =
+        registry.add_bmi_subprocess(DynamicBmiBackend::cpp, cpp_heat_plugin_path);
+    const miaow::TaskExecutorId fortran_child =
+        registry.add_bmi_subprocess(DynamicBmiBackend::fortran, fortran_heat_plugin_path);
 
-    // Pair each plugin with the shared model settings
-    std::vector<caf::config_value::dictionary> configs(2);
-    configs[0].insert("backend", "cpp");
-    configs[0].insert("plugin_path", cpp_heat_plugin_path);
-    configs[1].insert("backend", "fortran");
-    configs[1].insert("plugin_path", fortran_heat_plugin_path);
-    for (auto& model_config : configs) {
-        model_config.insert("init_config", heat_config);
-        model_config.insert("time_step_tolerance_seconds", tolerance_seconds);
-    }
-
-    // Each configuration runs once in-process and once in its own subprocess
-    // Each SimulationUnit owns its own executor instance
     miaow::Job job;
-    for (const miaow::TaskExecutorId executor : {dynamic_bmi, subprocess_bmi}) {
-        const std::string mode = executor == dynamic_bmi ? "in_process_" : "subprocess_";
-        for (std::size_t index = 0; index < configs.size(); ++index) {
-            const miaow::SimulationUnitId unit =
-                job.add_unit(mode + std::to_string(index), executor);
-            job.add_task(unit, "run", configs[index]);
-        }
-    }
+    const auto run = [&](const std::string& label, miaow::TaskExecutorId executor) {
+        const miaow::SimulationUnitId unit = job.add_unit(label, executor);
+        job.add_task(unit, "run", heat_config, tolerance_seconds);
+    };
+    run("in_process_0", cpp);
+    run("in_process_1", fortran);
+    run("subprocess_0", cpp_child);
+    run("subprocess_1", fortran_child);
 
     return job;
 }

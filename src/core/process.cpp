@@ -292,7 +292,8 @@ pid_t spawn_subprocess_worker(const std::string& executable,
                               SubprocessLaunchId launch_id,
                               const SubprocessPaths& subprocess_paths,
                               const std::string& scheduler_policy,
-                              std::size_t scheduler_threads) {
+                              std::size_t scheduler_threads,
+                              const std::vector<std::string>& worker_arguments) {
     // Keep the complete parent-to-child command-line contract beside its child parser
     // posix_spawn receives these strings directly as argv without invoking a shell
     std::vector<std::string> argument_storage{
@@ -309,6 +310,8 @@ pid_t spawn_subprocess_worker(const std::string& executable,
         std::to_string(scheduler_threads),
     };
 
+    argument_storage.insert(argument_storage.end(), worker_arguments.begin(),
+                            worker_arguments.end());
     std::vector<char*> argument_pointers;
     argument_pointers.reserve(argument_storage.size() + 1);
     for (std::string& argument : argument_storage) {
@@ -641,7 +644,8 @@ void SubprocessState::start_subprocess(SubprocessLaunchId launch_id) {
         subprocess_pid_ = spawn_subprocess_worker(registration_->executable_,
                                                   subprocess_registration_port_, launch_id,
                                                   *paths_, registration_->scheduler_policy_,
-                                                  registration_->scheduler_threads_);
+                                                  registration_->scheduler_threads_,
+                                                  registration_->arguments_);
 
         // simulation_unit_actor -> simulation_unit_actor: enforce the startup deadline
         owner_->mail(subprocess_startup_timeout_atom_v, launch_id)
@@ -821,23 +825,28 @@ TaskExecutorRegistry::make_executor(TaskExecutorId task_executor_id,
 TaskExecutorId TaskExecutorRegistry::add_subprocess(std::string subprocess_executable,
                                                     std::string scheduler_policy,
                                                     std::size_t scheduler_threads) {
-    if (subprocess_executable.empty()) {
+    return register_subprocess({std::move(subprocess_executable),
+                                std::move(scheduler_policy),
+                                scheduler_threads,
+                                {}});
+}
+
+TaskExecutorId
+TaskExecutorRegistry::register_subprocess(SubprocessRegistration registration) {
+    if (registration.executable_.empty()) {
         throw std::invalid_argument("subprocess executable must be non-empty");
     }
 
-    if (!core::is_scheduler_policy(scheduler_policy)) {
+    if (!core::is_scheduler_policy(registration.scheduler_policy_)) {
         throw std::invalid_argument(
             "subprocess scheduler policy must be sharing or stealing");
     }
-    if (scheduler_threads == 0) {
+    if (registration.scheduler_threads_ == 0) {
         throw std::invalid_argument("subprocess scheduler thread count must be positive");
     }
 
     const TaskExecutorId task_executor_id = next_task_executor_id_++;
-    registrations_.emplace(task_executor_id,
-                           SubprocessRegistration{std::move(subprocess_executable),
-                                                  std::move(scheduler_policy),
-                                                  scheduler_threads});
+    registrations_.emplace(task_executor_id, std::move(registration));
     return task_executor_id;
 }
 

@@ -151,7 +151,9 @@ Use the running ``Job&`` supplied to the controller. Unit removal can be request
 - ``job.release_task_data(producer)`` releases one completed task's data. New references to its output are rejected. Queued consumers that require the output fail before dispatch. A dispatched consumer may still be fetching the output, so the producing unit keeps it until those consumers finish or fail.
 - ``job.remove_unit(unit_id)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
 
-For a BMI ``cache_sequence`` task, the output is an integer program ID. Releasing the task data discards the stored output. The instructions in ``BmiTaskExecutor::cached_sequences_`` remain available until model finalization or executor destruction.
+In-process BMI tasks share immutable instructions. For subprocess execution, the job tracks programs marked with ``cache_on_first_use()`` separately for each simulation unit. On first dispatch, ``Job::UnitBinding`` assigns an ID and the job sends it with the instructions and current inputs. The unit forwards this payload to its worker, where ``BmiTaskExecutor`` retains the program after successful execution.
+
+The job confirms the ID when the unit reports success. Later dispatches to that unit send only the ID and current inputs. A failed first attempt leaves the instructions in the next request. Each unit handles one request at a time, so caching needs no registration task or additional dependency. Releasing task data leaves the program available. Finalization clears both mappings, and the job drops its mapping when the unit terminates.
 
 A controller can release the producer's data in the final consumer's completion callback.
 
@@ -161,7 +163,7 @@ A controller can release the producer's data in the final consumer's completion 
        job.release_task_data(producer);
    }
 
-For the producer task, ``release_task_data()`` clears ``Task::args_``, ``Task::dependencies_``, and ``Task::output_references_``, freeing their allocated storage. It also erases the job's collected output, if present. Finish reading borrowed task data before releasing it. Repeated release is harmless.
+For the producer task, ``release_task_data()`` clears ``Task::args_``, ``Task::dependencies_``, and ``Task::output_references_``. It also erases the job's collected output, if present, and resets ``Task::program_``. The instructions remain in memory until the last owner releases its reference. Finish reading borrowed task data before releasing it. Repeated release is harmless.
 
 The task ID continues to index the same entries. The following fields remain allocated:
 

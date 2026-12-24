@@ -253,6 +253,7 @@ void Job::unit_terminated(std::size_t unit_index, const caf::error& reason) {
         --active_task_count_;
         return_worker_slot();
     }
+    unit.program_ids_.clear();
     unit.simulation_unit_actor_ = caf::actor{};
     advance();
 }
@@ -322,13 +323,30 @@ void Job::advance() {
     dispatch_tasks();
 }
 
+// A unit runs one task at a time. Only a successful first use confirms the ID.
+std::optional<std::size_t> Job::UnitBinding::prepare_program(Task& task) const {
+    const auto found = program_ids_.find(task.program_->instructions_);
+    if (found != program_ids_.end()) {
+        task.program_id_ = found->second;
+        task.program_.reset();
+        return std::nullopt;
+    }
+    task.program_id_ = program_ids_.size();
+    return task.program_id_;
+}
+
 void Job::complete_task(std::size_t unit_index, std::size_t task_index,
-                        TaskResult task_result) {
-    if (units_[unit_index].active_task_index_ != task_index || task_records_[task_index]) {
+                        TaskResult task_result, std::optional<std::size_t> new_program_id) {
+    UnitBinding& unit = units_[unit_index];
+    if (unit.active_task_index_ != task_index || task_records_[task_index]) {
         return;
     }
+    if (new_program_id && task_result.record_.status_ == TaskStatus::succeeded) {
+        unit.program_ids_.emplace(tasks_[task_index].program_->instructions_,
+                                  *new_program_id);
+    }
     record_task(task_index, std::move(task_result));
-    units_[unit_index].active_task_index_.reset();
+    unit.active_task_index_.reset();
     --active_task_count_;
     // Share the freed capacity before advance() can request another slot.
     return_worker_slot();
@@ -419,6 +437,7 @@ void Job::dispatch_tasks() {
         // records; the consumer obtains each referenced value directly from its owner.
         const Task& task = tasks_[task_index];
         Task execution_task{task.unit_id_, task.operation_, task.args_};
+        execution_task.program_ = task.program_;
         execution_task.task_output_dir_ = task.task_output_dir_;
         std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
         for (const auto& [consumer_argument_index, producer] : task.output_references_) {
@@ -458,6 +477,15 @@ void Job::dispatch_tasks() {
         ++active_task_count_;
         --idle_unit_count;
 
+        // In-process units already share the program's immutable instructions.
+        std::optional<std::size_t> new_program_id;
+        if (task.operation_ == "finalize") {
+            unit.program_ids_.clear();
+        } else if (task.program_ && task.program_->cache_on_first_use_ &&
+                   task_executor_registry_->is_subprocess(unit.task_executor_id_)) {
+            new_program_id = unit.prepare_program(execution_task);
+        }
+
         // The job deadline covers input retrieval. The unit starts the task timeout
         // once the arguments are ready and it can call the executor.
         task_timings_[task_index].dispatch_offset_ns_ =
@@ -470,8 +498,9 @@ void Job::dispatch_tasks() {
                    task.deliver_output_to_job_)
             .request(simulation_unit_actor, caf::infinite)
             .then(
-                [this, unit_index, task_index](TaskResult result) {
-                    complete_task(unit_index, task_index, std::move(result));
+                [this, unit_index, task_index, new_program_id](TaskResult result) {
+                    complete_task(unit_index, task_index, std::move(result),
+                                  new_program_id);
                 },
                 [this, unit_index, task_index](const caf::error& error) {
                     if (finishing_ || task_records_[task_index]) {

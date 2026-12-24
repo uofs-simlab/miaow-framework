@@ -7,38 +7,44 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
 
-#include <caf/settings.hpp>
-
 namespace miaow {
 
 namespace {
 
-// Read a complete variable or selected indices into a copied list of its native type
+// The BMI byte count describes the full variable, even for indexed transfers.
 template <class Value>
-TaskResult get_value(bmi_api::Bmi& model, const std::string& name,
-                     std::vector<int>* indices = nullptr) {
+std::size_t value_count(bmi_api::Bmi& model, const std::string& name,
+                        const std::vector<int>* indices) {
     const int item_size = model.GetVarItemsize(name);
     const int byte_count = model.GetVarNbytes(name);
     if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
         throw std::runtime_error("variable metadata does not match its native type");
     }
-    const std::size_t count =
-        indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+    return indices ? indices->size() : static_cast<std::size_t>(byte_count / item_size);
+}
+
+// Read a complete variable or selected indices into a copied list of its native type
+template <class Value>
+void get_value(bmi_api::Bmi& model, const std::string& name,
+               caf::config_value::list& output, std::vector<int>* indices) {
+    const std::size_t count = value_count<Value>(model, name, indices);
     std::vector<Value> values(count);
     if (indices) {
         model.GetValueAtIndices(name, values.data(), indices->data(),
-                                static_cast<int>(indices->size()));
+                                static_cast<int>(count));
     } else {
         model.GetValue(name, values.data());
     }
-    caf::config_value::list output;
-    output.reserve(values.size());
+    if (output.empty()) {
+        output.reserve(values.size());
+    }
     for (Value value : values) {
         if constexpr (std::is_integral_v<Value>) {
             output.emplace_back(static_cast<caf::config_value::integer>(value));
@@ -46,21 +52,17 @@ TaskResult get_value(bmi_api::Bmi& model, const std::string& name,
             output.emplace_back(static_cast<double>(value));
         }
     }
-    return TaskResult{TaskStatus::succeeded, {}, caf::config_value{std::move(output)}};
 }
 
-// Write a complete variable after checking the input against its native BMI type
+// Convert to the native BMI type for both whole-variable and indexed writes.
 template <class Value>
-TaskResult set_value(bmi_api::Bmi& model, const std::string& name,
-                     const caf::config_value::list& input) {
-    const int item_size = model.GetVarItemsize(name);
-    const int byte_count = model.GetVarNbytes(name);
-    if (item_size != sizeof(Value) || byte_count < 0 || byte_count % item_size != 0) {
-        throw std::runtime_error("variable metadata does not match its native type");
-    }
-    std::vector<Value> values(static_cast<std::size_t>(byte_count / item_size));
+void set_value(bmi_api::Bmi& model, const std::string& name,
+               std::span<const caf::config_value> input, std::vector<int>* indices) {
+    const std::size_t count = value_count<Value>(model, name, indices);
+    std::vector<Value> values(count);
     if (input.size() != values.size()) {
-        throw std::runtime_error("value count does not match the variable size");
+        throw std::runtime_error(indices ? "value count does not match the index count"
+                                         : "value count does not match the variable size");
     }
     for (std::size_t index = 0; index < values.size(); ++index) {
         if constexpr (std::is_integral_v<Value>) {
@@ -82,8 +84,109 @@ TaskResult set_value(bmi_api::Bmi& model, const std::string& name,
             values[index] = static_cast<Value>(value);
         }
     }
-    model.SetValue(name, values.data());
-    return TaskResult{TaskStatus::succeeded, {}};
+    if (indices) {
+        model.SetValueAtIndices(name, indices->data(), static_cast<int>(count),
+                                values.data());
+    } else {
+        model.SetValue(name, values.data());
+    }
+}
+
+// Select the same native types for individual calls and program instructions.
+void with_variable_type(bmi_api::Bmi& model, const std::string& name, auto apply) {
+    const std::string type = model.GetVarType(name);
+    if (type == "double") {
+        apply.template operator()<double>();
+    } else if (type == "float") {
+        apply.template operator()<float>();
+    } else if (type == "int") {
+        apply.template operator()<int>();
+    } else {
+        throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+    }
+}
+
+void read_variable(bmi_api::Bmi& model, const std::string& name,
+                   caf::config_value::list& output, std::vector<int>* indices = nullptr) {
+    with_variable_type(model, name, [&]<class Value> {
+        get_value<Value>(model, name, output, indices);
+    });
+}
+
+void write_variable(bmi_api::Bmi& model, const std::string& name,
+                    std::span<const caf::config_value> input,
+                    std::vector<int>* indices = nullptr) {
+    with_variable_type(model, name,
+                       [&]<class Value> { set_value<Value>(model, name, input, indices); });
+}
+
+// Borrow slices until the call returns.
+std::span<const caf::config_value> input_values(std::span<const caf::config_value> inputs,
+                                                BmiInput input) {
+    if (input.index_ >= inputs.size()) {
+        throw std::out_of_range("sequence slice input is outside the task arguments");
+    }
+    const auto& values = caf::get<caf::config_value::list>(inputs[input.index_]);
+    if (input.offset_ > values.size() || input.count_ > values.size() - input.offset_) {
+        throw std::out_of_range("sequence slice is outside its input array");
+    }
+    return std::span{values}.subspan(input.offset_,
+                                     input.count_.value_or(std::dynamic_extent));
+}
+
+std::span<const caf::config_value>
+setter_values(std::span<const caf::config_value> inputs,
+              const std::variant<BmiInput, caf::config_value::list>& values) {
+    if (const auto* input = std::get_if<BmiInput>(&values)) {
+        return input_values(inputs, *input);
+    }
+    return std::get<caf::config_value::list>(values);
+}
+
+// BMI takes a mutable index buffer even for literal indices in an immutable program.
+std::vector<int> program_indices(std::span<const caf::config_value> inputs,
+                                 const std::variant<BmiInput, std::vector<int>>& indices) {
+    if (const auto* literal = std::get_if<std::vector<int>>(&indices)) {
+        return *literal;
+    }
+    const auto values = input_values(inputs, std::get<BmiInput>(indices));
+    std::vector<int> result;
+    result.reserve(values.size());
+    for (const caf::config_value& value : values) {
+        const caf::expected<int> index = caf::get_as<int>(value);
+        if (!index) {
+            throw std::runtime_error(caf::to_string(index.error()));
+        }
+        result.push_back(*index);
+    }
+    return result;
+}
+
+void execute_program(bmi_api::Bmi& model, const BmiProgram& program,
+                     std::span<const caf::config_value> inputs,
+                     caf::config_value::list& output, std::string_view& operation) {
+    for (const BmiInstruction& instruction : program.instructions()) {
+        if (const auto* setter = std::get_if<BmiSetValue>(&instruction)) {
+            operation = "set_value";
+            write_variable(model, setter->name_, setter_values(inputs, setter->values_));
+        } else if (const auto* indexed = std::get_if<BmiSetValueAtIndices>(&instruction)) {
+            operation = "set_value_at_indices";
+            std::vector<int> indices = program_indices(inputs, indexed->indices_);
+            write_variable(model, indexed->name_, setter_values(inputs, indexed->values_),
+                           &indices);
+        } else if (std::holds_alternative<BmiUpdate>(instruction)) {
+            operation = "update";
+            model.Update();
+        } else if (const auto* getter = std::get_if<BmiGetValue>(&instruction)) {
+            operation = "get_value";
+            read_variable(model, getter->name_, output);
+        } else {
+            operation = "get_value_at_indices";
+            const auto& read = std::get<BmiGetValueAtIndices>(instruction);
+            std::vector<int> indices = program_indices(inputs, read.indices_);
+            read_variable(model, read.name_, output, &indices);
+        }
+    }
 }
 
 // Seconds per unit reported by the model clock
@@ -200,6 +303,21 @@ std::string bmi_subprocess_executable_path() {
     throw std::runtime_error("bundled BMI subprocess executable was not found");
 }
 
+TaskExecutorId TaskExecutorRegistry::add_bmi_subprocess(DynamicBmiBackend backend,
+                                                        std::string plugin_path,
+                                                        std::string scheduler_policy,
+                                                        std::size_t scheduler_threads,
+                                                        std::string worker_path) {
+    if (worker_path.empty()) {
+        worker_path = bmi_subprocess_executable_path();
+    }
+    return register_subprocess(
+        {std::move(worker_path),
+         std::move(scheduler_policy),
+         scheduler_threads,
+         {backend == DynamicBmiBackend::cpp ? "cpp" : "fortran", std::move(plugin_path)}});
+}
+
 BmiTaskExecutor::BmiTaskExecutor(ModelFactory model_factory)
     : model_factory_{std::move(model_factory)} {}
 
@@ -214,20 +332,17 @@ BmiTaskExecutor::~BmiTaskExecutor() {
 }
 
 caf::result<TaskResult> BmiTaskExecutor::execute(const Task& task) {
-    return execute_operation(task);
-}
-
-TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
+    std::string_view instruction;
     try {
         // Validate model state before dispatching the selected operation
         const bool creates_model =
             task.operation_ == "run" || task.operation_ == "initialize";
+        const bool has_program = task.program_ || task.program_id_;
         const bool uses_retained_model =
-            task.operation_ == "cache_sequence" || task.operation_ == "sequence" ||
-            task.operation_ == "update_until" || task.operation_ == "update" ||
-            task.operation_ == "get_current_time" || task.operation_ == "get_value" ||
-            task.operation_ == "get_value_at_indices" || task.operation_ == "set_value" ||
-            task.operation_ == "finalize";
+            has_program || task.operation_ == "update_until" ||
+            task.operation_ == "update" || task.operation_ == "get_current_time" ||
+            task.operation_ == "get_value" || task.operation_ == "get_value_at_indices" ||
+            task.operation_ == "set_value" || task.operation_ == "finalize";
 
         // if the operation creates a model, ensure no model is already retained
         if (creates_model && model_) {
@@ -245,33 +360,18 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
                 "model must be finalized after a failed BMI call", "BMI error");
         }
 
-        // Full model run operation
-        if (task.operation_ == "run") {
-            std::unique_ptr<bmi_api::Bmi> model = model_factory_(task);
-            const auto& values = caf::get<caf::config_value::dictionary>(task.args_.at(0));
-            const caf::config_value* init_config = caf::get_if(&values, "init_config");
-            const caf::config_value* tolerance =
-                caf::get_if(&values, "time_step_tolerance_seconds");
-            return run_model(*model,
-                             init_config ? caf::get<std::string>(*init_config)
-                                         : std::string{},
-                             tolerance ? caf::get<double>(*tolerance)
-                                       : default_bmi_time_step_tolerance_seconds);
-        }
-
-        // Model initialization operation
-        if (task.operation_ == "initialize") {
-            std::string init_config;
-            if (const std::string* path = task.string_arg(0)) {
-                init_config = *path;
-            } else {
-                const auto& values =
-                    caf::get<caf::config_value::dictionary>(task.args_.at(0));
-                if (const caf::config_value* path = caf::get_if(&values, "init_config")) {
-                    init_config = caf::get<std::string>(*path);
-                }
+        // Static and dynamic models take the same initialization path.
+        if (creates_model) {
+            const std::string init_config =
+                task.args_.empty() ? std::string{} : caf::get<std::string>(task.args_[0]);
+            std::unique_ptr<bmi_api::Bmi> model = model_factory_();
+            if (task.operation_ == "run") {
+                const double tolerance_seconds =
+                    task.args_.size() > 1 ? caf::get<double>(task.args_[1])
+                                          : default_bmi_time_step_tolerance_seconds;
+                return run_model(*model, init_config, tolerance_seconds);
             }
-            std::unique_ptr<bmi_api::Bmi> model = model_factory_(task);
+
             // Convert and destroy plugin exceptions before releasing the model
             try {
                 model->Initialize(init_config);
@@ -288,73 +388,13 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
             return TaskResult{TaskStatus::succeeded, {}};
         }
 
-        // Retain one program for subsequent sequence tasks on this unit
-        if (task.operation_ == "cache_sequence") {
-            const std::int64_t sequence_id = next_sequence_id_;
-            cached_sequences_.emplace(sequence_id,
-                                      caf::get<caf::config_value::list>(task.args_.at(0)));
-            ++next_sequence_id_;
-            return TaskResult{TaskStatus::succeeded, {}, caf::config_value{sequence_id}};
-        }
-
-        // Resolve slices locally and execute each BMI operation before the next.
-        if (task.operation_ == "sequence") {
+        if (has_program) {
+            const BmiProgram& program =
+                task.program_ ? *task.program_ : cached_programs_.at(*task.program_id_);
             caf::config_value::list output;
-            const caf::config_value& program = task.args_.at(0);
-            const auto* instructions = caf::get_if<caf::config_value::list>(&program);
-            if (!instructions) {
-                instructions = &cached_sequences_.at(caf::get<std::int64_t>(program));
-            }
-            for (const caf::config_value& encoded : *instructions) {
-                const auto& instruction = caf::get<caf::config_value::list>(encoded);
-                Task operation{task.unit_id_, caf::get<std::string>(instruction.at(0))};
-                if (operation.operation_ != "update" &&
-                    operation.operation_ != "set_value" &&
-                    operation.operation_ != "get_value" &&
-                    operation.operation_ != "get_value_at_indices") {
-                    throw std::runtime_error("unsupported sequence operation '" +
-                                             operation.operation_ + "'");
-                }
-                for (std::size_t index = 1; index < instruction.size(); ++index) {
-                    const caf::config_value& argument = instruction[index];
-                    if (const auto* slice =
-                            caf::get_if<caf::config_value::dictionary>(&argument)) {
-                        const auto input = caf::get_as<std::size_t>(*slice, "input");
-                        const auto offset = caf::get_as<std::size_t>(*slice, "offset");
-                        const auto count = caf::get_as<std::size_t>(*slice, "count");
-                        if (!input || !offset || !count) {
-                            throw std::runtime_error(
-                                "sequence slice requires non-negative input, offset, "
-                                "and count");
-                        }
-                        if (*input >= task.args_.size() - 1) {
-                            throw std::out_of_range(
-                                "sequence slice input is outside the task arguments");
-                        }
-                        const auto& values =
-                            caf::get<caf::config_value::list>(task.args_.at(*input + 1));
-                        if (*offset > values.size() || *count > values.size() - *offset) {
-                            throw std::out_of_range(
-                                "sequence slice is outside its input array");
-                        }
-                        operation.args_.emplace_back(
-                            caf::config_value::list{values.begin() + *offset,
-                                                    values.begin() + *offset + *count});
-                    } else {
-                        operation.args_.push_back(argument);
-                    }
-                }
-                TaskResult result = execute_operation(operation);
-                if (result.record_.status_ != TaskStatus::succeeded) {
-                    result.record_.message_ =
-                        "sequence/" + operation.operation_ + ": " + result.record_.message_;
-                    return result;
-                }
-                if (operation.operation_ == "get_value" ||
-                    operation.operation_ == "get_value_at_indices") {
-                    const auto& values = caf::get<caf::config_value::list>(result.output_);
-                    output.insert(output.end(), values.begin(), values.end());
-                }
+            execute_program(*model_, program, task.args_, output, instruction);
+            if (task.program_ && task.program_id_) {
+                cached_programs_.insert_or_assign(*task.program_id_, program);
             }
             return TaskResult{TaskStatus::succeeded,
                               {},
@@ -388,34 +428,19 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
                 indices = std::move(*converted);
                 selected_indices = &indices;
             }
-            const std::string type = model_->GetVarType(name);
-            if (type == "double") {
-                return get_value<double>(*model_, name, selected_indices);
-            }
-            if (type == "float") {
-                return get_value<float>(*model_, name, selected_indices);
-            }
-            if (type == "int") {
-                return get_value<int>(*model_, name, selected_indices);
-            }
-            throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+            caf::config_value::list output;
+            read_variable(*model_, name, output, selected_indices);
+            return TaskResult{TaskStatus::succeeded,
+                              {},
+                              caf::config_value{std::move(output)}};
         }
 
         // Set model variable value operation
         if (task.operation_ == "set_value") {
             const std::string& name = caf::get<std::string>(task.args_.at(0));
-            const std::string type = model_->GetVarType(name);
-            const auto& input = caf::get<caf::config_value::list>(task.args_.at(1));
-            if (type == "double") {
-                return set_value<double>(*model_, name, input);
-            }
-            if (type == "float") {
-                return set_value<float>(*model_, name, input);
-            }
-            if (type == "int") {
-                return set_value<int>(*model_, name, input);
-            }
-            throw std::runtime_error("unsupported BMI variable type '" + type + "'");
+            write_variable(*model_, name,
+                           caf::get<caf::config_value::list>(task.args_.at(1)));
+            return TaskResult{TaskStatus::succeeded, {}};
         }
 
         // Model finalization operation
@@ -423,7 +448,7 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
             // Release ownership before calling Finalize so failure is not retried
             std::unique_ptr<bmi_api::Bmi> model = std::move(model_);
             model_failed_ = false;
-            cached_sequences_.clear();
+            cached_programs_.clear();
             // Convert and destroy plugin exceptions before releasing the model
             try {
                 model->Finalize();
@@ -439,23 +464,17 @@ TaskResult BmiTaskExecutor::execute_operation(const Task& task) {
     } catch (...) {
         // A failed model call permits cleanup but no further updates or queries
         model_failed_ = model_ != nullptr;
-        return make_failed_task_result(std::current_exception(), "BMI error");
+        const std::string prefix =
+            instruction.empty() ? "BMI error"
+                                : "sequence/" + std::string(instruction) + ": BMI error";
+        return make_failed_task_result(std::current_exception(), prefix);
     }
 }
 
-DynamicBmiTaskExecutor::DynamicBmiTaskExecutor()
-    : BmiTaskExecutor{[](const Task& task) -> std::unique_ptr<bmi_api::Bmi> {
-          const auto& values = caf::get<caf::config_value::dictionary>(task.args_.at(0));
-          const caf::config_value* backend_value = caf::get_if(&values, "backend");
-          const std::string backend =
-              backend_value ? caf::get<std::string>(*backend_value) : "cpp";
-          if (backend != "cpp" && backend != "fortran") {
-              throw std::runtime_error("BMI config error: unsupported dynamic backend '" +
-                                       backend + "'");
-          }
-          return std::make_unique<DynamicBmiModel>(
-              backend == "cpp" ? DynamicBmiBackend::cpp : DynamicBmiBackend::fortran,
-              caf::get<std::string>(values.container().at("plugin_path")));
+DynamicBmiTaskExecutor::DynamicBmiTaskExecutor(DynamicBmiBackend backend,
+                                               std::string plugin_path)
+    : BmiTaskExecutor{[backend, plugin_path = std::move(plugin_path)] {
+          return std::make_unique<DynamicBmiModel>(backend, plugin_path);
       }} {}
 
 } // namespace miaow

@@ -6,7 +6,7 @@ MIAOW runs models implementing the Basic Model Interface (BMI) either in the par
 BMI task lifecycle
 ------------------
 
-``job.add_task(unit, "run", config)`` adds a complete-run task targeting the given unit. The configuration is a ``caf::config_value::dictionary``, stored as one argument in ``Task::args_``. Standalone tasks can be constructed with ``Task{unit, "run", config}``. Each execution performs one complete model run:
+``job.add_task(unit, "run", path)`` schedules a complete model run. The path names the model's initialization file. Supply a fourth argument to override the absolute clock tolerance in seconds. Each execution performs the following steps.
 
 1. Construct or load a fresh BMI model and call ``Initialize(init_config)``.
 2. Call ``Update()`` until the model reaches its end time.
@@ -16,34 +16,7 @@ Models manage their own forcing and scientific output. If a BMI call fails, the 
 
 A unit retains its executor across operations. Each ``run`` operation constructs a fresh model; model state does not persist between complete runs. Static and dynamic BMI executors, including the bundled subprocess worker, also support individual operations on a retained model, as described below.
 
-Configuration dictionaries use these fields. Fields with defaults may be omitted; supplied values must have the expected type and satisfy the model's requirements.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 30 25 15 30
-
-   * - Field
-     - Used by
-     - Default
-     - Value
-   * - ``init_config``
-     - ``initialize`` and ``run``
-     - Empty string
-     - Model initialization-file path string
-   * - ``time_step_tolerance_seconds``
-     - ``run``
-     - ``1e-4``
-     - Absolute clock tolerance as a double, in seconds
-   * - ``backend``
-     - Dynamic ``initialize`` and ``run``
-     - ``"cpp"``
-     - ``"cpp"`` or ``"fortran"``
-   * - ``plugin_path``
-     - Dynamic ``initialize`` and ``run``
-     - Required
-     - Plugin library path string
-
-When ``init_config`` is omitted from the configuration dictionary, the model receives an empty initialization path. Models that require an initialization file must still be given its path. Dynamic ``initialize`` and ``run`` tasks require the addition of ``plugin_path`` to specify what plugin library to load.
+For a model that accepts an empty initialization path, omit the path from ``initialize`` or ``run``. To override the tolerance without a file, use ``job.add_task(unit, "run", std::string{}, tolerance_seconds)``.
 
 Static BMI model
 ----------------
@@ -58,9 +31,7 @@ Register the concrete C++ model type, declare a unit, and add its run operation:
    miaow::Runtime runtime(registry);
    miaow::Job job;
    const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
-   caf::config_value::dictionary config;
-   config.insert("init_config", heat_config);
-   job.add_task(unit, "run", config);
+   job.add_task(unit, "run", heat_config);
 
    // Submit the job
    miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
@@ -73,13 +44,13 @@ For concurrent independent runs, declare one unit per configuration using the sa
 Individual BMI operations
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
-``StaticBmiTaskExecutor`` and ``DynamicBmiTaskExecutor`` inherit their operation handling and model ownership from ``BmiTaskExecutor``. Use ``job.add_task(unit, "initialize", config)`` with a configuration dictionary to initialize a retained model, followed by argument-free ``job.add_task(unit, "update")``, ``get_current_time``, and ``finalize`` tasks. The same dictionary can be used for initialization or a complete run when it includes the required fields. Direct static initialization with ``job.add_task(unit, "initialize", path)`` is also supported.
+``StaticBmiTaskExecutor`` and ``DynamicBmiTaskExecutor`` inherit their operation handling and model ownership from ``BmiTaskExecutor``. Use ``job.add_task(unit, "initialize", path)`` to start a retained model with its initialization file. The same path works with ``run`` for a complete simulation.
 
 Express required operation order with explicit dependencies, or submit each operation from a controller callback after its predecessor succeeds. A later ready operation can overtake an earlier operation waiting on a dependency, even on the same unit:
 
 .. code-block:: cpp
 
-   const miaow::TaskId initialized = job.add_task(unit, "initialize", config);
+   const miaow::TaskId initialized = job.add_task(unit, "initialize", heat_config);
    const miaow::TaskId updated = job.add_task(unit, initialized, "update");
    const miaow::TaskId queried =
        job.add_task(unit, updated, "get_current_time");
@@ -89,7 +60,7 @@ These dependencies require successful predecessors. If an operation fails, its d
 
 The bundled subprocess worker retains one ``DynamicBmiTaskExecutor`` in each unit's child process and supports the same operations and task payloads.
 
-The exposed individual operations are ``initialize``, ``update``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries and indexed writes are not exposed as task operations. ``get_current_time`` returns a scalar double in ``TaskResult::output_``, in the model's native time units.
+The exposed individual operations are ``initialize``, ``update``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries are unavailable. Indexed writes are available through BMI programs. ``get_current_time`` returns a scalar double in ``TaskResult::output_``, in the model's native time units.
 
 The executor retains the model until finalization and can initialize a fresh model afterward. Dynamic models retain their loaded plugin for that lifetime. Updates, time queries, value access, and finalization require an initialized model. ``run`` and a second ``initialize`` are rejected while a model is retained. Clock tolerance applies only to complete runs.
 
@@ -115,63 +86,82 @@ For either read operation, a controller that needs the list calls ``job.request_
 
 BMI metadata selects a native ``float``, ``double``, or ``int`` buffer. Setters require CAF real elements for floating-point variables and CAF integer elements for integers. Reads represent floats exactly as doubles; writes to float variables apply normal rounding. Finite values outside the float range and integers outside the native int range are rejected. NaN and infinity are preserved.
 
-Item sizes must match the native type, byte counts must be non-negative multiples of the item size, and setter lists must match the element count. Unsupported types or inconsistent metadata fail the task. The Fortran bridge translates ``real``/``float`` to ``float``, ``integer``/``int`` to ``int``, and ``double``/``float64``/``double precision`` to ``double``.
+Item sizes must match the native type, byte counts must be non-negative multiples of the item size, and whole-variable setter lists must match the element count. Unsupported types or inconsistent metadata fail the task. The Fortran bridge translates ``real``/``float`` to ``float``, ``integer``/``int`` to ``int``, and ``double``/``float64``/``double precision`` to ``double``.
 
-Serial BMI sequences
---------------------
+BMI programs
+------------
 
-``BmiSequence`` groups consecutive ``set_value``, ``update``, ``get_value``, and ``get_value_at_indices`` operations into one task on an initialized unit. The executor completes each operation before starting the next, using the same native numeric conversions as individual tasks. A subprocess-backed unit receives one request for the entire sequence. Initialization, finalization, and nested sequences remain separate tasks.
-
-.. code-block:: cpp
-
-   miaow::BmiSequence operations;
-   operations.set_value_from_input("temperature", 0, 0, 1);
-   operations.update();
-   operations.get_value("runoff");
-   const miaow::TaskId advanced = job.add_task(
-       unit, initialized, "sequence",
-       std::move(operations).instructions(), miaow::output_of(temperatures));
-
-Inputs are task arguments following the instruction program. ``set_value_from_input(name, input, offset, count)`` selects ``count`` consecutive values beginning at ``offset`` from the zero-based input slot. ``get_value_at_indices_from_input()`` uses the same selection to obtain integer indices. Literal setters accept vectors, and indexed reads can instead take a literal ``std::vector<int>``. Slice fields and array ranges are checked before access.
-
-Each read appends its flat values to ``TaskResult::output_`` in operation order. Updates and setters add no output. A failed operation stops the sequence immediately; earlier model changes remain applied, and the retained model then permits only finalization, as with an individual failed operation.
-
-``std::move(operations).instructions()`` returns one ``caf::config_value`` argument. To cache a program so that it can be reused without copying or transmitting its instructions on each execution, submit ``cache_sequence`` on the initialized unit. This operation stores the instructions without executing them and returns an integer program ID as its task output. Pass that output as the first argument of later ``sequence`` tasks to execute the cached program:
+A ``miaow::BmiProgram`` holds an immutable list of typed instructions. A single task executes them in order on one initialized model. For example, the following program sets a temperature field from an upstream output, advances the model once, and reads runoff.
 
 .. code-block:: cpp
 
-   const miaow::TaskId cached = job.add_task(
-       unit, initialized, "cache_sequence", std::move(operations).instructions());
+   const miaow::BmiProgram program{
+       miaow::BmiSetValue{"temperature", miaow::BmiInput{0}},
+       miaow::BmiUpdate{},
+       miaow::BmiGetValue{"runoff"}};
    const miaow::TaskId advanced = job.add_task(
-       unit, "sequence",
-       miaow::output_of(cached), miaow::output_of(temperatures));
+       unit,                            // Retained model
+       initialized,                     // Ordering prerequisite
+       program,                         // Instructions to execute
+       miaow::output_of(temperatures));  // Input 0
 
-The two ``output_of()`` arguments make the cache task and the input producer prerequisites. Declare any other preceding model tasks that must succeed before the sequence runs as explicit prerequisites. Input slots and read outputs are identical for cached and inline programs. Each program ID belongs to the unit that cached it; register the program separately on every unit that uses it. Finalization clears the cached programs, including when the BMI finalization call fails. IDs are not reused after reinitialization, and a missing ID fails the sequence task. Static, dynamic, and subprocess executors support the same operations.
+``BmiInput{0}`` selects the entire first input. ``BmiInput{0, offset, count}`` selects a contiguous slice starting at a zero-based offset. Omitting the count selects the remaining elements. A setter can also take a literal numeric vector. Both forms use the same native conversions as individual BMI tasks.
+
+``BmiSetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}, miaow::BmiInput{0}}`` writes the three values from input 0 to the selected elements and leaves other elements unchanged. Indices are zero-based. Supply a ``BmiInput`` instead of the index vector to select different elements on each call. The number of values must match the number of indices. The bundled dynamic Fortran bridge returns BMI failure for indexed writes.
+
+``BmiGetValueAtIndices{"temperature", std::vector<int>{4, 1, 3}}`` reads elements in the specified order. Supply a ``BmiInput`` in place of the vector to read the indices from an input array. Each read appends its flat values to the output in instruction order. Setters and updates add no output. To repeat operations within one task, build a local ``std::vector<miaow::BmiInstruction>`` in a loop. A function returning ``miaow::BmiProgram`` can use ``return instructions;`` to move the vector into the program. Passing a named vector to ``cache_on_first_use()`` copies its instructions unless you pass ``std::move(instructions)``.
+
+A failed instruction stops execution. Earlier model changes remain applied, and the model then permits only finalization. Initialization and finalization are separate tasks.
+
+Caching a program
+^^^^^^^^^^^^^^^^^
+
+In-process tasks share the instructions of a program automatically. For subprocess execution, ``cache_on_first_use()`` returns a ``BmiProgram`` that sends its instructions only on the first successful use per model. Calling the helper schedules no work. For example, to reuse the program above with successive temperature fields, replace the submission with the following loop.
+
+.. code-block:: cpp
+
+   const miaow::BmiProgram cached_program = miaow::cache_on_first_use(program);
+   miaow::TaskId previous = initialized;
+   for (miaow::TaskId forcing : temperature_tasks) {
+       previous = job.add_task(
+           unit,                        // Retained model
+           previous,                    // Ordering prerequisite
+           cached_program,              // Same program on every call
+           miaow::output_of(forcing));  // Input 0 for this call
+   }
+
+Each execution reads its own inputs, updates the model, and produces a fresh output. Reuse the returned program or a copy. Independently constructed programs have distinct identities, even when their instructions are identical. Finalization clears the cache. A plain program sends its instructions with each subprocess request.
 
 Dynamic BMI plugin
 ------------------
 
-Register ``DynamicBmiTaskExecutor`` for in-process plugin execution, or register the bundled executable for subprocess isolation. The configuration selects a C++ or Fortran plugin and its initialization file:
+Register a backend and shared library once per plugin. Each unit creates its own model when it executes ``initialize`` or ``run``. Units that share a registration can use different initialization files.
 
 .. code-block:: cpp
 
    miaow::TaskExecutorRegistry registry;
    const miaow::TaskExecutorId executor =
-       registry.add_subprocess(miaow::bmi_subprocess_executable_path());
+       registry.add<miaow::DynamicBmiTaskExecutor>(
+           miaow::DynamicBmiBackend::fortran,  // Plugin interface
+           plugin_path);                      // Shared library
    miaow::Runtime runtime(registry);
    miaow::Job job;
    const miaow::SimulationUnitId unit = job.add_unit("model", executor);
-   caf::config_value::dictionary config;
-   config.insert("backend", "fortran");
-   config.insert("plugin_path", plugin_path);
-   config.insert("init_config", init_config);
-   job.add_task(unit, "run", config);
+   job.add_task(unit, "run", init_config, tolerance_seconds);
 
    // Submit the job
    miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
 
    // Wait for completion and retrieve the job record
    const miaow::JobRecord record = job_handle.get();
+
+For a dedicated child process per unit, replace the executor registration above with the following call. The bundled worker receives the backend and library path when it starts. Pass ``miaow::DynamicBmiBackend::cpp`` for a C++ plugin in either execution mode.
+
+.. code-block:: cpp
+
+   const miaow::TaskExecutorId executor = registry.add_bmi_subprocess(
+       miaow::DynamicBmiBackend::fortran,  // Plugin interface
+       plugin_path);                      // Shared library
 
 A subprocess-backed unit keeps its child and dynamic executor alive between operations until removal or job completion. Individual operations retain an initialized model and its plugin; complete ``run`` tasks each create and finalize a fresh model.
 

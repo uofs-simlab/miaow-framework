@@ -22,12 +22,11 @@ namespace miaow::examples::bmi_operations {
 // Advance one heat model through two updates, querying time between operations
 class HeatStepController final : public miaow::JobController {
   public:
-    HeatStepController(miaow::SimulationUnitId unit, caf::config_value::dictionary config)
-        : unit_{unit}, config_{std::move(config)} {}
+    explicit HeatStepController(miaow::SimulationUnitId unit) : unit_{unit} {}
 
     // Initializing the controller initializes the simulation unit
     void initialize(miaow::Job& job) override {
-        job.add_task(unit_, "initialize", config_);
+        job.add_task(unit_, "initialize", "../01_heat/data/configs/config_400x400.txt");
     }
 
     void callback(miaow::Job& job, std::span<const miaow::TaskId> completed_task_ids,
@@ -66,7 +65,6 @@ class HeatStepController final : public miaow::JobController {
 
   private:
     miaow::SimulationUnitId unit_{0};
-    caf::config_value::dictionary config_;
     std::size_t next_operation_{0};
     caf::config_value::list times_;
 };
@@ -77,9 +75,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
     miaow::Job job;
     const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
-    caf::config_value::dictionary config;
-    config.insert("init_config", "../01_heat/data/configs/config_400x400.txt");
-    job.set_controller(std::make_unique<HeatStepController>(unit, std::move(config)));
+    job.set_controller(std::make_unique<HeatStepController>(unit));
 
     // The controller submits the next operation after each successful completion
     return job;

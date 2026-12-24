@@ -330,6 +330,7 @@ install(TARGETS miaow_subprocess
 install(FILES
     include/miaow.hpp
     include/miaow_bmi.hpp
+    include/miaow_bmi_program.hpp
     include/miaow_io.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )

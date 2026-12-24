@@ -309,6 +309,7 @@ void Job::release_task_data(TaskId task_id) {
     // Keep the result present so completion and success dependencies still work
     Task& task = tasks_[task_id];
     std::vector<caf::config_value>{}.swap(task.args_);
+    task.program_.reset();
     std::vector<TaskId>{}.swap(task.dependencies_);
     task.output_references_.clear();
     collected_outputs_.erase(task_id);

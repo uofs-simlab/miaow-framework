@@ -33,11 +33,14 @@
 #include <caf/result.hpp>
 #include <caf/type_id.hpp>
 
+#include "miaow_bmi_program.hpp"
+
 namespace miaow {
 
 class Job;
 class SimulationUnit;
 class Workflow;
+enum class DynamicBmiBackend;
 
 namespace core {
 class SubprocessState;
@@ -89,6 +92,10 @@ inline TaskOutputReference output_of(TaskId producer) {
     return TaskOutputReference{producer};
 }
 
+/// A task accepts an executor operation name or a complete BMI program.
+template <class T>
+concept TaskOperation = std::convertible_to<T, std::string> || std::same_as<T, BmiProgram>;
+
 /**
  * @brief Input payload routed to one registered task executor.
  *
@@ -104,6 +111,9 @@ struct Task {
 
     /// Generic arguments for this task to pass into `TaskExecutor::execute()`
     std::vector<caf::config_value> args_;
+
+    /// BMI instructions, omitted on repeat requests to a caching subprocess.
+    std::optional<BmiProgram> program_;
 
     /// Earlier task IDs in this job that must all succeed before dispatch
     /// Used only by the parent job; not sent to executors
@@ -131,29 +141,28 @@ struct Task {
     template <class... Args>
     Task(SimulationUnitId unit_id, std::string operation, Args... args)
         : Task(unit_id, std::move(operation)) {
-        args_.reserve(sizeof...(Args));
-        const auto append_argument = [this](auto value) {
-            if constexpr (std::same_as<decltype(value), TaskOutputReference>) {
-                output_references_.emplace(args_.size(), value.task_id_);
-                args_.emplace_back();
-            } else {
-                args_.emplace_back(std::move(value));
-            }
-        };
-        (append_argument(std::move(args)), ...);
+        append_arguments(std::move(args)...);
+    }
+
+    /// Submit a program with the same positional inputs as other operations.
+    template <class... Args>
+    Task(SimulationUnitId unit_id, std::same_as<BmiProgram> auto program, Args... inputs)
+        : operation_("sequence"), unit_id_(unit_id), program_(std::move(program)) {
+        // A single CAF list is one array input, not the full task argument vector.
+        append_arguments(std::move(inputs)...);
     }
 
     /// Construct an operation with explicit success prerequisites
-    template <class... Args>
-    Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, std::string operation,
+    template <TaskOperation Operation, class... Args>
+    Task(SimulationUnitId unit_id, std::vector<TaskId> dependencies, Operation operation,
          Args... args)
         : Task(unit_id, std::move(operation), std::move(args)...) {
         dependencies_ = std::move(dependencies);
     }
 
     /// Construct an operation with one success prerequisite
-    template <class... Args>
-    Task(SimulationUnitId unit_id, TaskId dependency, std::string operation, Args... args)
+    template <TaskOperation Operation, class... Args>
+    Task(SimulationUnitId unit_id, TaskId dependency, Operation operation, Args... args)
         : Task(unit_id, std::vector<TaskId>{dependency}, std::move(operation),
                std::move(args)...) {}
 
@@ -167,6 +176,27 @@ struct Task {
             return nullptr;
         }
         return caf::get_if<std::string>(&args_[arg_index]);
+    }
+
+  private:
+    friend class Job;
+    friend class BmiTaskExecutor;
+    template <class Inspector> friend bool inspect(Inspector&, Task&);
+
+    // Unit-local key sent with the first program and each reuse.
+    std::optional<std::size_t> program_id_;
+
+    template <class... Args> void append_arguments(Args... args) {
+        args_.reserve(sizeof...(Args));
+        const auto append_argument = [this](auto value) {
+            if constexpr (std::same_as<decltype(value), TaskOutputReference>) {
+                output_references_.emplace(args_.size(), value.task_id_);
+                args_.emplace_back();
+            } else {
+                args_.emplace_back(std::move(value));
+            }
+        };
+        (append_argument(std::move(args)), ...);
     }
 };
 
@@ -523,6 +553,14 @@ class TaskExecutorRegistry {
                                   std::string scheduler_policy = "sharing",
                                   std::size_t scheduler_threads = 1);
 
+    /// Register the bundled BMI worker with one plugin per executor registration.
+    /// Each unit starts its own child using the same scheduler options as add_subprocess().
+    /// An empty worker path selects the configured build or installation executable.
+    TaskExecutorId add_bmi_subprocess(DynamicBmiBackend backend, std::string plugin_path,
+                                      std::string scheduler_policy = "sharing",
+                                      std::size_t scheduler_threads = 1,
+                                      std::string worker_path = {});
+
     /**
      * @brief Return true when no task executors have been registered.
      * @return true when the registry contains no task executors.
@@ -549,7 +587,10 @@ class TaskExecutorRegistry {
         std::string executable_;
         std::string scheduler_policy_{"sharing"};
         std::size_t scheduler_threads_{1};
+        std::vector<std::string> arguments_;
     };
+
+    TaskExecutorId register_subprocess(SubprocessRegistration registration);
 
     using Registration = std::variant<TaskExecutorFactory, SubprocessRegistration>;
 
@@ -871,7 +912,8 @@ class Job {
     bool record_dependency_failure(std::size_t task_index);
     void process_deferred_releases();
     void complete_task(std::size_t unit_index, std::size_t task_index,
-                       TaskResult task_result);
+                       TaskResult task_result,
+                       std::optional<std::size_t> new_program_id = std::nullopt);
     void return_worker_slot();
     void dispatch_tasks();
     void write_job_record(const JobRecord& record) const;
@@ -912,6 +954,12 @@ class Job {
         caf::actor simulation_unit_actor_;
         std::optional<std::size_t> active_task_index_;
         UnitState state_{UnitState::accepting_tasks};
+
+        // Retain instruction identities independently of task output lifetimes.
+        std::unordered_map<std::shared_ptr<const std::vector<BmiInstruction>>, std::size_t>
+            program_ids_{};
+
+        std::optional<std::size_t> prepare_program(Task& task) const;
     };
 
     // Bindings retain identity after execution resources are released
@@ -1039,6 +1087,8 @@ template <class Inspector> bool inspect(Inspector& inspector, Task& task) {
     return inspector.object(task).fields(
         inspector.field("operation", task.operation_).fallback(std::string{}),
         inspector.field("unit_id", task.unit_id_), inspector.field("args", task.args_),
+        inspector.field("program", task.program_),
+        inspector.field("program_id", task.program_id_),
         inspector.field("task_output_dir", task.task_output_dir_));
 }
 
@@ -1221,6 +1271,13 @@ class Runtime {
 
 // Register the public types carried by MIAOW actor messages
 CAF_BEGIN_TYPE_ID_BLOCK(miaow_module, caf::first_custom_type_id)
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiInput))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiSetValue))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiUpdate))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiGetValue))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiGetValueAtIndices))
+CAF_ADD_TYPE_ID(miaow_module, (miaow::BmiSetValueAtIndices))
+CAF_ADD_TYPE_ID(miaow_module, (std::vector<int>))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::Task))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::TaskResult))
 CAF_ADD_TYPE_ID(miaow_module, (miaow::TaskTiming))

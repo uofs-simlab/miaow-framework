@@ -72,8 +72,7 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
 
     // Initialize both models using the shared heat configuration
     const std::string temperature = "plate_surface__temperature";
-    caf::config_value::dictionary model_config;
-    model_config.insert("init_config", "data/configs/heat.txt");
+    const std::string model_config = "data/configs/heat.txt";
     const miaow::TaskId source_initialized =
         job.add_task(source, "initialize", model_config);
     const miaow::TaskId receiver_initialized =
