@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -72,7 +73,8 @@ inline miaow::Job make_job(miaow::TaskExecutorId heat, const nlohmann::json& con
     // Initialize both models using the shared heat configuration
     const std::string temperature = "plate_surface__temperature";
     caf::config_value::dictionary model_config;
-    model_config.insert("init_config", "data/configs/heat.txt");
+    model_config.insert("init_config",
+                        std::filesystem::absolute("data/configs/heat.txt").string());
     const miaow::TaskId source_initialized =
         job.add_task(source, "initialize", model_config);
     const miaow::TaskId receiver_initialized =

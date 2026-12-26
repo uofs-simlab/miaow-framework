@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
@@ -78,7 +79,9 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
     miaow::Job job;
     const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
     caf::config_value::dictionary config;
-    config.insert("init_config", "../01_heat/data/configs/config_400x400.txt");
+    config.insert(
+        "init_config",
+        std::filesystem::absolute("../01_heat/data/configs/config_400x400.txt").string());
     job.set_controller(std::make_unique<HeatStepController>(unit, std::move(config)));
 
     // The controller submits the next operation after each successful completion
