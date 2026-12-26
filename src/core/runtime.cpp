@@ -109,7 +109,7 @@ Runtime::Runtime(const TaskExecutorRegistry& task_executor_registry, RuntimeOpti
                  TaskExecutorId executor)
     : task_executor_registry_(
           std::make_shared<const TaskExecutorRegistry>(task_executor_registry)),
-      runtime_options_(std::move(options)), launch_id_(launch_id) {
+      runtime_options_(std::move(options)), process_launch_id_(launch_id) {
     // initialize CAF global meta objects exactly once in a thread-safe way
     initialize_caf_once();
     session_ = std::make_unique<core::PmixSession>();
@@ -143,8 +143,8 @@ void Runtime::start_actor_system(std::uint16_t parent_port, TaskExecutorId execu
                                   *runtime_options_.caf_scheduler_policy_);
     }
     const bool needs_subprocess_listener =
-        !launch_id_ && task_executor_registry_->has_subprocess_executor();
-    if (launch_id_ || needs_subprocess_listener || process_count() > 1) {
+        !process_launch_id_ && task_executor_registry_->has_subprocess_executor();
+    if (process_launch_id_ || needs_subprocess_listener || process_count() > 1) {
         actor_system_config_->load<caf::io::middleman>();
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
@@ -153,7 +153,7 @@ void Runtime::start_actor_system(std::uint16_t parent_port, TaskExecutorId execu
     process_manager_actor_ = actor_system_->spawn<caf::hidden>(
         caf::actor_from_state<core::ProcessManager>, session_.get(),
         task_executor_registry_, runtime_options_.subprocess_startup_timeout_,
-        runtime_options_.subprocess_shutdown_grace_period_, launch_id_);
+        runtime_options_.subprocess_shutdown_grace_period_, process_launch_id_);
     if (needs_subprocess_listener) {
         session_->watch_children(process_manager_actor_);
         const auto port =
@@ -167,7 +167,7 @@ void Runtime::start_actor_system(std::uint16_t parent_port, TaskExecutorId execu
         caf::anon_mail(caf::put_atom_v, *port).send(process_manager_actor_);
     }
 
-    if (process_count() > 1 || launch_id_) {
+    if (process_count() > 1 || process_launch_id_) {
         connect(parent_port, executor);
         if (!is_coordinator()) {
             return;
@@ -248,7 +248,7 @@ std::size_t Runtime::process_count() const {
 }
 
 bool Runtime::is_coordinator() const {
-    return !launch_id_ && rank() == 0;
+    return !process_launch_id_ && rank() == 0;
 }
 
 int Runtime::wait_for_shutdown() const {

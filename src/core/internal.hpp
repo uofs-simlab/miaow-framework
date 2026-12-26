@@ -123,7 +123,10 @@ class ProcessManager {
 
     caf::behavior make_behavior();
 
-    std::uint64_t launch_id_;
+    // Launch ID of the current process. The coordinator process and all other
+    // processes started in the initial application launch (e.g., by Slurm or
+    // PRRTE) use zero. Subprocesses launched by MIAOW receive a nonzero ID.
+    std::uint64_t process_launch_id_;
     caf::actor launching_manager_;
     std::uint16_t subprocess_port_{0};
 
@@ -143,7 +146,11 @@ class ProcessManager {
             connected_;
     };
     std::unordered_map<JobId, Placement> placements_;
-    std::uint64_t next_launch_id_{1};
+
+    // The coordinator process uses one counter across all jobs and ranks.
+    // It assigns each ID before asking the selected rank to launch the subprocess.
+    std::uint64_t next_subprocess_launch_id_{1};
+
     std::size_t registered_{1};
     caf::typed_response_promise<caf::pong_atom> startup_;
 
@@ -172,7 +179,7 @@ class ProcessManager {
 
     caf::result<caf::actor> spawn(TaskExecutorId executor_id, SimulationUnitId unit_id,
                                   const std::string& log_directory, caf::actor parent_actor,
-                                  std::uint64_t launch_id);
+                                  std::uint64_t requested_launch_id);
     caf::actor local_actor(std::uint64_t id) const;
     void stop(std::uint64_t id, std::string failure = {}, bool interrupted = false);
     void terminate(std::uint64_t id);
