@@ -85,11 +85,13 @@ void Job::write_job_record(const JobRecord& record) const {
     output << "\n  ],\n  \"profile\": {\n    \"units\": [";
     for (std::size_t index = 0; index < units_.size(); ++index) {
         const UnitBinding& unit = units_[index];
-        output << (index == 0 ? "\n" : ",\n")
-               << nlohmann::ordered_json{{"unit_id", index},
-                                         {"label", unit.feature_id_},
-                                         {"task_executor_id", unit.task_executor_id_}}
-                      .dump();
+        nlohmann::ordered_json entry{{"unit_id", index},
+                                     {"label", unit.feature_id_},
+                                     {"task_executor_id", unit.task_executor_id_}};
+        if (multiple_processes_ && unit.process_rank_) {
+            entry["process_rank"] = *unit.process_rank_;
+        }
+        output << (index == 0 ? "\n" : ",\n") << entry.dump();
     }
     output << "\n    ],\n    \"operations\": [";
     for (std::size_t index = 0; index < operations.size(); ++index) {

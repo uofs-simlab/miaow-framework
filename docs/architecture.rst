@@ -14,7 +14,7 @@ A ``SimulationUnit`` is the basic unit of computation orchestrated by MIAOW, suc
 
 The coordinator's orchestrator spawns each workflow and job actor and routes each child outcome to the workflow that submitted it. Each workflow actor runs its ``WorkflowController``. Each job actor runs its ``JobController`` and dispatches tasks to its simulation-unit actors.
 
-A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers. Solid arrows show spawning and object ownership. Dotted arrows show which workflow submits a child and receives its outcome through the orchestrator.
+A unit using ``SubprocessTaskExecutor`` runs its task code in a separate process on the same host. Its unit actor and executor remain in the parent process alongside ``Runtime``. The diagram illustrates two optional workflow layers in a single-process runtime. Solid arrows show spawning and object ownership. Dotted arrows show submissions and requests between actors.
 
 .. mermaid:: diagrams/orchestration.mmd
    :alt: MIAOW actor hierarchy showing nested workflows, jobs, and simulation units
@@ -39,9 +39,29 @@ With ``MIAOW_USE_PMIX=ON``, MIAOW detects a PMIx launch through ``PMIX_NAMESPACE
 
 ``rank()`` returns the process's PMIx rank. ``process_count()`` includes the coordinator. A direct launch without PMIx runs locally with rank zero and a process count of one.
 
-In a multi-process run, rank zero shares its CAF registration port through PMIx. On each other rank, ``Runtime`` connects to the coordinator and asks its local ``process_manager_actor`` to register. The local manager sends its rank and hostname to the coordinator's manager, which obtains the sender's CAF handle through ``current_sender()``. The local runtime waits for acknowledgement. The coordinator prints the rank and hostname table once every process has registered. Registration has a 60-second deadline after endpoint exchange. Use a trusted network that allows TCP connections between the participating processes. CAF messages are unencrypted.
+In a multi-process run, rank zero shares its CAF registration port through PMIx. On each other rank, ``Runtime`` connects to the coordinator and asks its local ``process_manager_actor`` to register. The local manager sends its rank, hostname, and peer port to the coordinator's manager, which obtains the sender's CAF handle through ``current_sender()``. The local runtime waits for acknowledgement. The coordinator prints the rank and hostname table once every process has registered. Registration has a 60-second deadline after endpoint exchange. Use a trusted network that allows TCP connections between the participating processes. CAF messages are unencrypted.
 
-Jobs and simulation units run on the coordinator. Other processes wait until the coordinator destroys its ``Runtime``. The coordinator waits for jobs to stop before closing its process manager. Each process releases its CAF actor system before finalizing PMIx.
+Job and workflow actors run on rank zero. While the main thread on each other rank waits in ``wait_for_shutdown()``, its CAF scheduler runs simulation units. Once all jobs and workflows have stopped, the coordinator's process manager asks the other managers to stop and waits for their CAF termination notifications. Each process releases its CAF actor system before finalizing PMIx.
+
+Simulation unit placement
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Pass a rank to ``Job::add_unit()`` to select a process. For example, in a two-process run, the following units execute on different ranks:
+
+.. code-block:: cpp
+
+   miaow::SimulationUnitId source = job.add_unit("source", executor_id, 0);
+   miaow::SimulationUnitId receiver = job.add_unit("receiver", executor_id, 1);
+
+Omit the rank for automatic placement. The coordinator's process manager assigns these units in round-robin order across all jobs, starting at rank zero, as it receives requests for their first tasks. Explicit assignments leave the next automatic rank unchanged. A rank outside the launch fails the job when the unit first needs an actor.
+
+The selected process manager starts one simulation-unit actor using that process's executor registry. All subsequent tasks for the unit use the same actor.
+
+Consumers request outputs directly from producer actors. Units on the same rank communicate locally. Each rank already has a connection to rank zero. For a transfer between two other ranks, the job waits for a direct connection before dispatching the consumer. The lower rank initiates the connection to the higher rank, regardless of which unit produces the output. CAF reuses that connection for subsequent transfers. Two nonzero ranks that never exchange outputs need no direct connection.
+
+Rank zero schedules tasks and receives completion records. If the job calls ``request_output()``, the producer also sends that output to rank zero.
+
+Make model libraries and input paths available on each process that uses them. For file outputs, the target directory must be accessible from the process writing the files. MIAOW does not copy files between nodes.
 
 Workflow execution
 ------------------
@@ -91,7 +111,7 @@ Task dispatch and executors
 
 The job scans queued tasks in submission order and selects the first whose prerequisites have succeeded and whose target unit is idle. A ready task can overtake an earlier blocked task, including on the same unit. Submission order gives ready tasks priority. Use task dependencies to require a particular order. ``Job::max_workers()`` limits concurrent tasks in that job, independently of unit count. An idle unit does not reserve a thread.
 
-A job's worker limit is set using ``Job::set_max_workers()``. A job with no explicit limit inherits ``RuntimeOptions::max_workers()`` at submission, which defaults to one. The runtime option ``RuntimeOptions::set_max_total_workers()`` is used to cap occupied task slots across all jobs in a runtime. Each job with a ready task and an idle simulation unit requests one slot at a time. The orchestrator grants slots in request order, so jobs with ready work can use capacity left idle by other jobs, up to their per-job limits. For example, with a shared limit of eight and both job limits set to eight, either job can use all eight slots while the other is idle. If this is not set, there is no global cap, and we instead rely solely on per-job limits. A task occupies a worker slot from dispatch while its unit fetches inputs, executes the task, and returns the result. A consumer waiting for a producer can therefore keep another ready task from dispatching. If the unit fails during the task, the job releases its slot when the unit actor terminates. Idle executors and model instances can remain resident without occupying a slot.
+A job's worker limit is set using ``Job::set_max_workers()``. A job with no explicit limit inherits ``RuntimeOptions::max_workers()`` at submission, which defaults to one. The runtime option ``RuntimeOptions::set_max_total_workers()`` is used to cap occupied task slots across all jobs in a runtime. Each job with a ready task and an idle simulation unit requests one slot at a time. The orchestrator grants slots in request order, so jobs with ready work can use capacity left idle by other jobs, up to their per-job limits. For example, with a shared limit of eight and both job limits set to eight, either job can use all eight slots while the other is idle. If this is not set, there is no global cap, and we instead rely solely on per-job limits. The job reserves a worker slot before requesting a unit actor and records the dispatch offset when it sends the task. The slot remains occupied while the unit fetches inputs, executes the task, and returns the result. A consumer waiting for a producer can therefore keep another ready task from dispatching. If the unit fails during the task, the job releases its slot when the unit actor terminates. Idle executors and model instances can remain resident without occupying a slot.
 
 The parent CAF scheduler defaults to work stealing; see `CAF's configuration documentation <https://actor-framework.readthedocs.io/en/1.1.0/core/ConfiguringActorApplications.html#configuration-files>`_. CAF 1.1.0 selects one scheduler thread per detected logical CPU, with a minimum of four threads. On Linux, an available cgroup CPU quota replaces the detected CPU count and is rounded up, still with a minimum of four threads. Set ``RuntimeOptions::caf_scheduler_policy_`` or ``RuntimeOptions::caf_scheduler_threads_`` to override either choice. These settings govern how parent actors share threads. The worker limits govern how many task requests the job or runtime can have in flight.
 
@@ -162,7 +182,7 @@ Passing another task's output as an argument
 For example, ``job.add_task(unit, "sum", miaow::output_of(producer_id), 3)`` waits for ``producer_id`` to succeed. If the producer returns ``42``, the executor receives ``42`` and the literal ``3`` as the two arguments to ``"sum"``.
 
 #. Before reporting completion, the producing ``SimulationUnit`` stores ``TaskResult::output_`` in ``task_outputs_`` under the producer task ID. Later tasks on that unit store their outputs under their own IDs.
-#. For each entry in ``Task::output_references_``, ``Job::dispatch_tasks()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.
+#. For each entry in ``Task::output_references_``, ``Job::send_task()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.
 #. ``SimulationUnit::fetch_inputs()`` reads from its own ``task_outputs_`` when both tasks belong to the same unit. For another unit's output, it sends ``core::fetch_output_atom_v`` and the producer task ID to that unit, which replies directly with the value.
 #. Once all referenced arguments have been filled, ``fetch_inputs()`` calls ``execute_task()``.
 
@@ -171,7 +191,7 @@ Releasing task data and removing simulation units
 
 Use the running ``Job&`` supplied to the controller. Unit removal can be requested in ``initialize()`` or ``callback()``. Release task data in ``callback()`` once the task has a completion record. Calling either method before submission throws ``std::logic_error``.
 
-- ``job.release_task_data(producer)`` releases one completed task's data. New references to its output are rejected. Queued consumers that require the output fail before dispatch. A dispatched consumer may still be fetching the output, so the producing unit keeps it until those consumers finish or fail.
+- ``job.release_task_data(producer)`` releases one completed task's data and rejects new references to its output. Queued consumers that need the output fail before dispatch. Once the job removes a consumer from the queue and reserves its worker slot, that consumer retains access even while the process manager creates its unit or connects two ranks. The producer keeps the output until the last such consumer finishes or fails.
 - ``job.remove_unit(unit_id)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
 
 For a BMI ``cache_sequence`` task, the output is an integer program ID. Releasing the task data discards the stored output. The instructions in ``BmiTaskExecutor::cached_sequences_`` remain available until model finalization or executor destruction.
@@ -197,7 +217,7 @@ Job lifecycle
 
 After submission, the job actor calls ``initialize()``, prepares accepted tasks, and dispatches ready work. It stores each completion as a ``TaskRecord`` by task ID and delivers completion IDs under the controller's callback policy.
 
-The sequence below shows one job with one unit. Open arrowheads are asynchronous CAF messages; dashed arrows are replies or termination notifications; filled arrowheads are local calls, actor creation, or labelled OS signals:
+The sequence below shows one job with one unit in a single-process runtime. Open arrowheads are asynchronous CAF messages; dashed arrows are replies or termination notifications; filled arrowheads are local calls, actor creation, or labelled OS signals:
 
 .. mermaid:: diagrams/job_execution.mmd
    :alt: Job submission, lazy unit creation, repeated tasks, and completion
@@ -330,7 +350,7 @@ Runtime shutdown
 
 At the start of destruction, ``Runtime`` takes all remaining application promises for root jobs and workflows from its pending maps under a shared mutex. It releases the mutex, then settles those promises with ``std::runtime_error("Runtime shutdown")``. This includes submissions still queued before their actors exist. Completion uses the same mutex to take a promise, so completion and shutdown cannot both fulfill it. A late completion finds no pending promise and is ignored. Nested children return outcomes through CAF response promises.
 
-The runtime then requests actor shutdown. The orchestrator sends a shutdown message to each active workflow and job actor, stops subprocess registration, and exits. A workflow actor exits when it handles shutdown. Each job actor sends shutdown to its unit actors and waits for their cleanup before exiting. Actor-system destruction waits for the remaining actors; settling application futures does not require actor cleanup to finish.
+The runtime then requests actor shutdown. The orchestrator sends a shutdown message to each active workflow and job actor and exits. A workflow actor exits when it handles shutdown. Each job actor sends shutdown to its unit actors and waits for their cleanup before exiting. Actor-system destruction waits for the remaining actors; settling application futures does not require actor cleanup to finish.
 
 All calls to runtime member functions must finish before destruction begins. The promise mutex does not make concurrent member calls during destruction safe.
 
@@ -356,6 +376,8 @@ Indexed task records
 
 ``Task::task_output_dir_`` is an optional application-supplied artifact directory. MIAOW preserves it when accepting and dispatching tasks but does not create it. Executors control model-output paths and create any directories they need. Artifact paths returned in ``TaskRecord::artifact_paths_`` are recorded without modification.
 
+MIAOW passes file paths in task arguments and outputs without modification and does not require processes to share a working directory. Applications using MIAOW should use absolute paths for files shared between processes, for example by using `std::filesystem::absolute() <https://en.cppreference.com/cpp/filesystem/absolute>`_, and should ensure that those files are accessible from the nodes that use them.
+
 Task timing
 ^^^^^^^^^^^
 
@@ -372,7 +394,7 @@ An executor returns a ``TaskResult`` containing its completion record and struct
 
 ``JobController::finalize()`` supplies ``JobRecord::output_``, which is null by default.
 
-When ``RuntimeOptions::output_root_`` is configured, the runtime claims an unused ``run_<run_id>`` directory. Each job writes ``job_<job_id>.json`` directly in that directory during finalization. ``Runtime::run_directory()`` returns the resolved directory, or an empty string when file output is disabled. Timing collection remains enabled in either case. A write failure propagates through ``JobHandle::get()``. Finite double values retain enough digits to round-trip; non-finite numerical values are written as JSON ``null``.
+When ``RuntimeOptions::output_root_`` is configured, the coordinator claims an unused ``run_<run_id>`` directory. Each job writes ``job_<job_id>.json`` directly in that directory during finalization. ``Runtime::run_directory()`` returns the absolute path on the coordinator and an empty string on other ranks or when file output is disabled. Timing collection remains enabled in either case. A write failure propagates through ``JobHandle::get()``. Finite double values retain enough digits to round-trip; non-finite numerical values are written as JSON ``null``.
 
 Subprocess stdout and stderr files use ``logs/job_<job_id>/unit_<unit_id>_stdout.log`` and ``unit_<unit_id>_stderr.log`` within the run directory. Log directories are created only when a subprocess launches. Successful subprocess shutdown removes its logs; failed subprocess logs are retained and their paths are included in the error message. Empty job log directories are removed after all their units terminate, and the empty ``logs`` root is removed at runtime shutdown. Without an output root, diagnostics use temporary directories instead.
 
@@ -380,7 +402,9 @@ The record contains the job ID, the library version, a summary of task counts an
 
 ``miaow::to_json()`` in ``miaow_io.hpp`` converts a ``caf::config_value`` to ``nlohmann::json``. Lists and dictionaries become JSON arrays and objects. Durations become strings of signed nanoseconds followed by ``ns``; URIs become strings.
 
-``profile.units`` lists each unit's ID, label, and executor ID, including removed units. ``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, and completion offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
+``profile.units`` lists each unit's ID, label, and executor ID, including removed units. In multi-process runs, ``process_rank`` identifies the explicitly requested rank or the rank assigned on first dispatch. Units awaiting automatic placement omit this field.
+
+``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, and completion offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
 
 Each completed record includes ``miaow_version``, captured when the library is built. This uses Git's description relative to a reachable version tag, such as ``v0.3.0-5-gabc1234-dirty``: the tag, number of additional commits, abbreviated commit hash, and ``-dirty`` for tracked edits. An exact clean tag reports only the tag; a history without a matching tag reports an abbreviated hash.
 
@@ -393,5 +417,5 @@ Builds without usable Git metadata retain the configured numeric version. Rebuil
 Limitations
 -----------
 
-- Subprocess actors currently run on the same host. Distributed-memory parallelism across multiple nodes is planned.
+- Each subprocess runs on the same host as its simulation-unit actor.
 - MIAOW has been tested on Linux and macOS. Microsoft Windows is not currently supported, and there are no immediate plans to support it.

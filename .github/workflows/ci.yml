@@ -121,7 +121,7 @@ jobs:
       - name: Build
         run: >
           cmake --build "$MIAOW_BUILD_DIR" --parallel ${{ matrix.instrumented && '2' || '' }}
-          ${{ matrix.distributed && '--target miaow_distributed_runtime' || '' }}
+          ${{ matrix.distributed && '--target miaow_distributed_runtime miaow_distributed_model_coupling' || '' }}
 
       - name: Test
         env:

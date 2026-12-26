@@ -41,17 +41,52 @@ extern char** environ;
 
 namespace miaow::core {
 
+void ProcessManager::prepare_inputs(JobId job, SimulationUnitId receiver,
+                                    std::vector<SimulationUnitId> sources,
+                                    caf::typed_response_promise<caf::pong_atom> reply) {
+    auto entry = placements_.find(job);
+    if (entry == placements_.end()) {
+        reply.deliver(caf::make_error(caf::sec::request_receiver_down));
+        return;
+    }
+    Placement& placement = entry->second;
+    while (!sources.empty()) {
+        const auto [lower, higher] =
+            std::minmax(placement.units_.at(receiver), placement.units_.at(sources.back()));
+        sources.pop_back();
+        const std::pair<ProcessRank, ProcessRank> key{lower, higher};
+        if (lower == higher || lower == 0 || placement.connected_.contains(key)) {
+            continue;
+        }
+        const auto& [host, port] = endpoints_[higher];
+        self_->mail(caf::connect_atom_v, host, port)
+            .request(managers_[lower], registration_timeout)
+            .then(
+                [this, job, receiver, sources = std::move(sources), key,
+                 reply](caf::pong_atom) mutable {
+                    if (auto current = placements_.find(job);
+                        current != placements_.end()) {
+                        current->second.connected_.insert(key);
+                    }
+                    prepare_inputs(job, receiver, std::move(sources), reply);
+                },
+                [reply](const caf::error& error) mutable { reply.deliver(error); });
+        return;
+    }
+    reply.deliver(caf::pong_atom_v);
+}
+
 caf::behavior ProcessManager::make_behavior() {
     if (session_->rank_ == 0) {
         managers_.resize(session_->process_count_);
         managers_[0] = caf::actor_cast<caf::actor>(self_);
-        hostnames_.resize(session_->process_count_);
-        hostnames_[0] = session_->hostname_;
+        endpoints_.resize(session_->process_count_);
+        endpoints_[0].first = session_->hostname_;
     }
 
     return {
 #ifdef MIAOW_USE_PMIX
-        [this](caf::open_atom, const caf::actor& parent) {
+        [this](caf::open_atom, const caf::actor& parent, std::uint16_t port) {
             self_->monitor(parent, [this](const caf::error& reason) {
                 if (reason) {
                     PmixSession::abort("Lost connection to rank 0: " +
@@ -61,7 +96,7 @@ caf::behavior ProcessManager::make_behavior() {
             });
 
             auto reply = self_->make_response_promise<caf::pong_atom>();
-            self_->mail(register_process_atom_v, session_->rank_, session_->hostname_)
+            self_->mail(register_process_atom_v, session_->rank_, session_->hostname_, port)
                 .request(parent, caf::infinite)
                 .then([reply](caf::pong_atom) mutable { reply.deliver(caf::pong_atom_v); },
                       [reply](const caf::error& error) mutable { reply.deliver(error); });
@@ -75,10 +110,11 @@ caf::behavior ProcessManager::make_behavior() {
             return startup_;
         },
         // The coordinator keeps fixed processes addressable by rank until shutdown.
-        [this](register_process_atom, ProcessRank rank, std::string host) {
+        [this](register_process_atom, ProcessRank rank, std::string host,
+               std::uint16_t port) {
             caf::actor& manager = managers_.at(rank);
             manager = caf::actor_cast<caf::actor>(self_->current_sender());
-            hostnames_[rank] = std::move(host);
+            endpoints_[rank] = {std::move(host), port};
             self_->monitor(manager, [this, rank](const caf::error& reason) {
                 if (!closing_) {
                     PmixSession::abort("Lost connection to rank " + std::to_string(rank) +
@@ -96,6 +132,69 @@ caf::behavior ProcessManager::make_behavior() {
             return caf::pong_atom_v;
         },
 #endif
+        [this](create_unit_atom, JobId job, SimulationUnitId unit, TaskExecutorId executor,
+               std::optional<ProcessRank> requested,
+               const std::string& directory) -> caf::result<caf::message> {
+            // Explicit placement leaves the round-robin position unchanged.
+            const ProcessRank rank =
+                requested ? *requested : next_rank_++ % managers_.size();
+            if (rank >= session_->process_count_) {
+                return caf::make_error(caf::sec::invalid_argument,
+                                       "invalid process rank " + std::to_string(rank));
+            }
+            const auto job_actor = caf::actor_cast<caf::actor>(self_->current_sender());
+            auto [placement, first] = placements_.try_emplace(job);
+            if (first) {
+                self_->monitor(job_actor,
+                               [this, job](const caf::error&) { placements_.erase(job); });
+            }
+            placement->second.units_[unit] = rank;
+            const std::string log_directory =
+                directory.empty() ? std::string{}
+                                  : (std::filesystem::path(directory) / "logs" /
+                                     ("job_" + std::to_string(job)))
+                                        .string();
+            return self_->mail(caf::spawn_atom_v, executor, log_directory)
+                .delegate(managers_[rank]);
+        },
+        [this](prepare_inputs_atom, JobId job, SimulationUnitId receiver,
+               std::vector<SimulationUnitId> sources) {
+            auto reply = self_->make_response_promise<caf::pong_atom>();
+            prepare_inputs(job, receiver, std::move(sources), reply);
+            return reply;
+        },
+        // CAF shares pending and established connections to a published actor.
+        [this](caf::connect_atom, std::string host,
+               std::uint16_t port) -> caf::result<caf::pong_atom> {
+            if (session_->listen_address_) {
+                host = session_->listen_address_;
+            }
+            auto reply = self_->make_response_promise<caf::pong_atom>();
+            self_->mail(caf::connect_atom_v, std::move(host), port)
+                .request(self_->system().middleman().actor_handle(), registration_timeout)
+                .then(
+                    [reply](const caf::node_id&, const caf::strong_actor_ptr& peer,
+                            const std::set<std::string>&) mutable {
+                        // The peer must have processed our handshake before it
+                        // can send a direct request in the opposite direction.
+                        reply.delegate(caf::actor_cast<caf::actor>(peer), caf::ping_atom_v);
+                    },
+                    [reply](const caf::error& error) mutable { reply.deliver(error); });
+            return reply;
+        },
+        [](caf::ping_atom) { return caf::pong_atom_v; },
+        // Each rank constructs the executor from its own registry.
+        [this](caf::spawn_atom, TaskExecutorId executor_id,
+               std::string log_directory) -> caf::result<ProcessRank, caf::actor> {
+            caf::actor job_actor = caf::actor_cast<caf::actor>(self_->current_sender());
+            caf::actor unit_actor =
+                self_->spawn(caf::actor_from_state<SimulationUnit>, executor_id, registry_,
+                             subprocess_registration_actor_, subprocess_registration_port_,
+                             options_.task_request_timeout_,
+                             options_.subprocess_shutdown_grace_period_,
+                             std::move(log_directory), std::move(job_actor));
+            return {session_->rank_, std::move(unit_actor)};
+        },
         [this](caf::close_atom) {
             if (managers_.size() <= 1) {
                 self_->quit();

@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -53,27 +55,26 @@ class CouplingController final : public miaow::JobController {
 };
 
 // Build the complete coupling DAG for one source and one receiver heat model
-inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
-                           const nlohmann::json& config) {
+inline miaow::Job make_job(miaow::TaskExecutorId heat, const nlohmann::json& config,
+                           std::optional<ProcessRank> source_rank = std::nullopt,
+                           std::optional<ProcessRank> receiver_rank = std::nullopt) {
     const std::int64_t number_of_steps = config.value("number_of_steps", std::int64_t{3});
     if (number_of_steps < 0) {
         throw std::invalid_argument("number_of_steps must be non-negative");
     }
 
-    // Register the heat model; each unit retains its own executor and model
-    const miaow::TaskExecutorId heat =
-        registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
-
     // Declare the two model units
     miaow::Job job;
     job.set_controller(std::make_unique<CouplingController>());
-    const miaow::SimulationUnitId source = job.add_unit(unit_labels[0], heat);
-    const miaow::SimulationUnitId receiver = job.add_unit(unit_labels[1], heat);
+    const miaow::SimulationUnitId source = job.add_unit(unit_labels[0], heat, source_rank);
+    const miaow::SimulationUnitId receiver =
+        job.add_unit(unit_labels[1], heat, receiver_rank);
 
     // Initialize both models using the shared heat configuration
     const std::string temperature = "plate_surface__temperature";
     caf::config_value::dictionary model_config;
-    model_config.insert("init_config", "data/configs/heat.txt");
+    model_config.insert("init_config",
+                        std::filesystem::absolute("data/configs/heat.txt").string());
     const miaow::TaskId source_initialized =
         job.add_task(source, "initialize", model_config);
     const miaow::TaskId receiver_initialized =
@@ -128,6 +129,12 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
     }
 
     return job;
+}
+
+// The single-process example registers its executor when building the job.
+inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry,
+                           const nlohmann::json& config) {
+    return make_job(registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>(), config);
 }
 
 } // namespace miaow::examples::model_coupling
