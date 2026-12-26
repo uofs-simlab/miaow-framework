@@ -387,6 +387,8 @@ Indexed task records
 
 ``Task::task_output_dir_`` is an optional application-supplied artifact directory. ``Job::add_task()`` resolves a relative directory against the caller's working directory. The executor receives this absolute path even if its process starts in a different directory. The path must be accessible from the execution node. Executors control model-output paths and create any directories they need. Artifact paths returned in ``TaskRecord::artifact_paths_`` are recorded without modification.
 
+MIAOW passes file paths in task arguments and outputs without modification and does not require processes to share a working directory. Applications using MIAOW should use absolute paths for files shared between processes, for example by using `std::filesystem::absolute() <https://en.cppreference.com/cpp/filesystem/absolute>`_, and should ensure that those files are accessible from the nodes that use them.
+
 Task timing
 ^^^^^^^^^^^
 
@@ -403,7 +405,7 @@ An executor returns a ``TaskResult`` containing its completion record and struct
 
 ``JobController::finalize()`` supplies ``JobRecord::output_``, which is null by default.
 
-When ``RuntimeOptions::output_root_`` is configured, the runtime claims an unused ``run_<run_id>`` directory. Each job writes ``job_<job_id>.json`` directly in that directory during finalization. ``Runtime::run_directory()`` returns the resolved directory, or an empty string when file output is disabled. Timing collection remains enabled in either case. A write failure propagates through ``JobHandle::get()``. Finite double values retain enough digits to round-trip; non-finite numerical values are written as JSON ``null``.
+When ``RuntimeOptions::output_root_`` is configured, the coordinator claims an unused ``run_<run_id>`` directory. Each job writes ``job_<job_id>.json`` directly in that directory during finalization. ``Runtime::run_directory()`` returns the absolute path on the coordinator and an empty string on other ranks or when file output is disabled. Timing collection remains enabled in either case. A write failure propagates through ``JobHandle::get()``. Finite double values retain enough digits to round-trip; non-finite numerical values are written as JSON ``null``.
 
 Subprocess stdout and stderr files use ``logs/job_<job_id>/unit_<unit_id>_stdout.log`` and ``unit_<unit_id>_stderr.log`` within the run directory. Log directories are created only when a subprocess launches. Successful subprocess shutdown removes its logs; failed subprocess logs are retained and their paths are included in the error message. Empty job log directories are removed after all their units terminate, and the empty ``logs`` root is removed at runtime shutdown. Without an output root, diagnostics use temporary directories instead.
 

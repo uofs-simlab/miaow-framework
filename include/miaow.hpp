@@ -106,7 +106,9 @@ struct Task {
     /// Job-scoped unit that executes this operation
     SimulationUnitId unit_id_{0};
 
-    /// Generic arguments for this task to pass into `TaskExecutor::execute()`
+    /// Generic arguments for this task to pass into `TaskExecutor::execute()`.
+    /// File paths shared between processes should be absolute and accessible
+    /// from the execution node.
     std::vector<caf::config_value> args_;
 
     /// Earlier task IDs in this job that must all succeed before dispatch
@@ -1172,7 +1174,8 @@ class Runtime {
     /// @throws std::invalid_argument if controller is null.
     WorkflowHandle submit_workflow(std::unique_ptr<WorkflowController> controller) const;
 
-    /// Resolved run output directory; empty when output_root_ is not configured.
+    /// Absolute run directory on the coordinator, or empty when output is disabled
+    /// or this process is not the coordinator.
     const std::string& run_directory() const {
         return run_directory_;
     }
