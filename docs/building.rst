@@ -65,9 +65,9 @@ The ``pmix`` preset enables ``MIAOW_USE_PMIX`` in ``build/pmix``. It inherits th
 
 .. code-block:: sh
 
-   cmake -S . -B build -DMIAOW_USE_PMIX=ON
-   cmake --build build
-   ctest --test-dir build -L 'distributed|subprocess' --no-tests=error --output-on-failure
+   cmake --preset pmix
+   cmake --build --preset pmix
+   ctest --preset pmix -L 'distributed|subprocess'
 
 CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job launches isolated units on ranks 1 and 2 before any other job connects them. The tests repeat the coupling directly on those ranks and check that automatic placement uses ranks 0 and 1, then 2 and 0. Separate transfers check that a null output reaches the consumer across ranks, between children on one rank, and between isolated and in-process units.
 
@@ -317,13 +317,13 @@ Distributed execution and installation
    * - `miaow_distributed_model_coupling_2`_
      - `distributed_model_coupling.cpp`_
 
-       Couples two heat models with automatic placement and transfers a null output in the reverse direction.
-     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Rank 0 receives the null value.
+       Couples two heat models with automatic placement. Passes null outputs between ranks and between isolated units on the same rank or different ranks.
+     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Each consumer receives the null value.
    * - `miaow_distributed_model_coupling_3`_
      - `distributed_model_coupling.cpp`_
 
-       Places the models on ranks 1 and 2, then submits two jobs without specifying ranks.
-     - The next two jobs use ranks 0 and 1, then 2 and 0. Each job matches the single-process temperatures and model times.
+       Couples isolated models on ranks 1 and 2, transfers null outputs between isolated and in-process units in both directions, and repeats the coupling in-process.
+     - Both consumers receive null. The next two jobs use ranks 0 and 1, then 2 and 0. Every coupling job matches the single-process temperatures and model times.
    * - `miaow_installed_package`_
      - `installed_package/main.cpp`_
 
@@ -554,16 +554,26 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 
        Submits a task to a missing worker executable, followed by work on an independent unit, with one worker slot.
      - The first task records a launch failure. The independent task gets the worker slot and succeeds.
+   * - `miaow_subprocess_startup_timeout`_
+     - `simulation_unit_lifecycle.hpp`_ and `delayed_subprocess.sh`_
+
+       Sets a one-second startup deadline and launches a child that sleeps for three seconds without registering.
+     - The first task reports a startup timeout and a termination request. An independent unit then uses the only worker slot successfully.
    * - `miaow_subprocess_shutdown_within_grace`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
-       Times out a child task that subsequently returns and completes destructor cleanup within the shutdown grace period.
-     - The child exits normally and writes its cleanup marker. The active and queued tasks fail once with one unit-failure report, the queued task never dispatches, new work on the failed unit is rejected, and the worker slot becomes available only after the child is reaped.
+       Reopens a locked file after the child completes its first task. The second task times out and the child completes cleanup within the shutdown grace period.
+     - The parent reacquires the lock while the child is alive. The child exits normally and writes its cleanup marker. The active and queued tasks fail once with one unit-failure report, the queued task never dispatches, new work on the failed unit is rejected, and the worker slot becomes available only after the child is reaped.
    * - `miaow_subprocess_shutdown_grace_expired`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
-       Times out a child task whose destructor cleanup exceeds the configured grace period.
-     - The child starts cleanup but is terminated through PMIx before finishing it. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
+       Reopens a locked file after the child completes its first task. The second task times out and cleanup exceeds the shutdown grace period.
+     - The parent reacquires the lock while the child is alive. PMIx terminates the child during cleanup. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
+   * - `miaow_subprocess_shutdown_forced`_
+     - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
+
+       Runs a single configuration task with a shutdown grace period of zero.
+     - The task succeeds. MIAOW requests immediate termination of the subprocess at shutdown and retains both stdout and stderr logs.
 
 
 .. _miaow_distributed_runtime: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/CMakeLists.txt
@@ -580,6 +590,8 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 .. _miaow_distributed_model_coupling_2: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
 .. _distributed_model_coupling.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/distributed_model_coupling.cpp
 .. _miaow_distributed_model_coupling_3: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
+.. _miaow_subprocess_startup_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_startup_timeout.json
+.. _delayed_subprocess.sh: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/delayed_subprocess.sh
 .. _miaow_example_00_hello: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/CMakeLists.txt
 .. _00_hello/hello.hpp: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/hello.hpp
 .. _miaow_example_01_heat: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/01_heat/CMakeLists.txt
@@ -642,6 +654,7 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 .. _subprocess_shutdown_worker.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/subprocess_shutdown_worker.cpp
 .. _miaow_subprocess_shutdown_within_grace: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_within_grace.json
 .. _miaow_subprocess_shutdown_grace_expired: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_grace_expired.json
+.. _miaow_subprocess_shutdown_forced: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_shutdown_forced.json
 .. _miaow_simulation_unit_removal_with_queued_work_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work_concurrent.json
 .. _miaow_simulation_unit_removal_with_queued_work_batch_synchronous: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work_batch_synchronous.json
 .. _miaow_simulation_unit_removal_with_queued_work_batch_synchronous_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_removal_with_queued_work_batch_synchronous_concurrent.json

@@ -504,7 +504,8 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
         const miaow::TaskId independent_increment = job.add_task(independent, "increment");
         job.request_output(independent_increment);
         controller = std::make_unique<SubprocessLaunchFailureController>(policy);
-    } else if (scenario_name == "subprocess_shutdown") {
+    } else if (scenario_name == "subprocess_shutdown" ||
+               scenario_name == "subprocess_shutdown_forced") {
         caf::config_value::dictionary worker_config{
             {"output_directory", caf::config_value{(output_root / "shutdown").string()}},
             {"execution_delay_ms",
@@ -513,9 +514,16 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
              caf::config_value{config.value<std::int64_t>("cleanup_delay_ms", 100)}}};
         const miaow::TaskExecutorId subprocess =
             registry.add_subprocess(MIAOW_SUBPROCESS_SHUTDOWN_WORKER_PATH);
-        controller =
-            std::make_unique<SubprocessShutdownController>(subprocess, counter, policy,
-                                                           std::move(worker_config));
+        if (scenario_name == "subprocess_shutdown_forced") {
+            // Finish the job after configuration so shutdown interrupts no active task.
+            const miaow::SimulationUnitId target = job.add_unit("subprocess", subprocess);
+            job.add_task(target, "configure", worker_config);
+            controller = std::make_unique<miaow::JobController>(policy);
+        } else {
+            controller =
+                std::make_unique<SubprocessShutdownController>(subprocess, counter, policy,
+                                                               std::move(worker_config));
+        }
     } else {
         throw std::invalid_argument("unknown unit lifecycle scenario: " + scenario_name);
     }

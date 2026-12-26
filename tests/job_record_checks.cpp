@@ -582,6 +582,13 @@ BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {
     BOOST_TEST(std::filesystem::exists(directory / "cleanup_finished") == cleanup_finished);
 }
 
+BOOST_FIXTURE_TEST_CASE(subprocess_shutdown_forced, JobRecordChecker) {
+    BOOST_TEST((result(0).status_ == miaow::TaskStatus::succeeded));
+    const auto directory = record_path.parent_path() / "logs" / "job_0";
+    BOOST_TEST(std::filesystem::exists(directory / "unit_0_stdout.log"));
+    BOOST_TEST(std::filesystem::exists(directory / "unit_0_stderr.log"));
+}
+
 // Heron estimates and residuals are checked directly at their original precision
 BOOST_FIXTURE_TEST_CASE(controller, JobRecordChecker) {
     check_successful_tasks();
