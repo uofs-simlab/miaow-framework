@@ -165,7 +165,7 @@ set_target_properties(miaow_fuse_bmi PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}"
 )
 
-if(BUILD_TESTING AND fuse_grid_data_available)
+if(BUILD_TESTING AND fuse_grid_data_available AND MIAOW_USE_PMIX AND PRTERUN_EXECUTABLE)
     # Compile the same driver against only the first tracked parameter set
     add_executable(miaow_fuse_bmi_smoke main.cpp)
     target_compile_features(miaow_fuse_bmi_smoke PRIVATE cxx_std_20)
@@ -183,7 +183,7 @@ if(BUILD_TESTING AND fuse_grid_data_available)
 
     add_test(
         NAME miaow_example_06_fuse_bmi
-        COMMAND $<TARGET_FILE:miaow_fuse_bmi_smoke>
+        COMMAND "${PRTERUN_EXECUTABLE}" -n 1 $<TARGET_FILE:miaow_fuse_bmi_smoke>
             --max_workers 1
             --task_request_timeout 900
             --job_request_timeout 1200

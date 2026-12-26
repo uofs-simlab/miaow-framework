@@ -13,7 +13,6 @@
 #include <array>
 #include <chrono>
 #include <cmath>
-#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -56,6 +55,11 @@ struct JobRecordChecker {
                 test_case.value("job_request_timeout", nlohmann::json(20)).dump(),
                 "--output_root",
                 output_root.string()};
+            if (test_case.contains("subprocess_startup_timeout")) {
+                runtime_options.emplace_back("--subprocess_startup_timeout");
+                runtime_options.push_back(
+                    test_case.at("subprocess_startup_timeout").dump());
+            }
             std::vector<char*> runtime_arguments{arguments.argv[0]};
             for (std::string& option : runtime_options) {
                 runtime_arguments.push_back(option.data());
@@ -541,6 +545,15 @@ BOOST_FIXTURE_TEST_CASE(subprocess_launch_failure, JobRecordChecker) {
     BOOST_TEST(caf::get<std::int64_t>(outputs.at(1)) == 1);
 }
 
+BOOST_FIXTURE_TEST_CASE(subprocess_startup_timeout, JobRecordChecker) {
+    BOOST_TEST((result(0).status_ == miaow::TaskStatus::failed));
+    BOOST_TEST(result(0).message_.find("subprocess startup timed out") !=
+               std::string::npos);
+    BOOST_TEST(result(0).message_.find("subprocess termination requested") !=
+               std::string::npos);
+    BOOST_TEST((result(1).status_ == miaow::TaskStatus::succeeded));
+}
+
 BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), 4);
     check_lifecycle_observations(1);
@@ -548,10 +561,9 @@ BOOST_FIXTURE_TEST_CASE(subprocess_shutdown, JobRecordChecker) {
     for (std::size_t id : {1, 2}) {
         BOOST_TEST((result(id).status_ == miaow::TaskStatus::failed));
         BOOST_TEST(result(id).message_.find("request_timeout") != std::string::npos);
-        const std::string termination =
-            cleanup_finished
-                ? "subprocess exited with code 0"
-                : "subprocess was terminated by signal " + std::to_string(SIGKILL);
+        const std::string termination = cleanup_finished
+                                            ? "subprocess exited with code 0"
+                                            : "subprocess termination requested";
         BOOST_TEST(result(id).message_.find(termination) != std::string::npos);
         BOOST_TEST(unit_id(id) == unit_id(0));
     }

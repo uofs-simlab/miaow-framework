@@ -51,8 +51,7 @@ class ShutdownTaskExecutor final : public miaow::TaskExecutor {
 } // namespace
 
 int main(int argc, char* argv[]) {
-    ShutdownTaskExecutor executor;
-    return miaow::run_subprocess_worker(argc, argv, [&executor](const miaow::Task& task) {
-        return executor.execute(task);
-    });
+    miaow::TaskExecutorRegistry registry;
+    const miaow::TaskExecutorId executor = registry.add<ShutdownTaskExecutor>();
+    return miaow::run_subprocess_worker(argc, argv, registry, executor);
 }

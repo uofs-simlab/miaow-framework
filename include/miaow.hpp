@@ -40,7 +40,7 @@ class SimulationUnit;
 class Workflow;
 
 namespace core {
-class SubprocessState;
+class ProcessManager;
 class PmixSession;
 
 // Runtime-local lookup key allocated before a root workflow actor exists
@@ -122,7 +122,8 @@ struct Task {
     /// Send the task output to the job before its completion callback runs.
     bool deliver_output_to_job_{false};
 
-    /// Optional application-supplied artifact directory; MIAOW does not create it
+    /// Optional artifact directory. Job::add_task resolves it against the caller's
+    /// working directory. The executor is responsible for creating the directory.
     std::string task_output_dir_;
 
     /// Construct an empty task
@@ -234,24 +235,6 @@ struct TaskResult {
         : record_{status, std::move(message), std::move(artifact_paths)},
           output_(std::move(output)) {}
 };
-
-/**
- * @brief Run a subprocess worker that handles serialized tasks from its parent.
- *
- * Every executable registered with `TaskExecutorRegistry::add_subprocess()` must call
- * this function once from its `main()` and pass the supplied `argc` and `argv` unchanged.
- * The handler runs serially for each received `Task`, and a persistent subprocess may
- * invoke the same handler more than once. An exception from the handler produces a failed
- * `TaskResult`.
- *
- * @param argc Command-line argument count supplied to the subprocess executable.
- * @param argv Command-line arguments supplied to the subprocess executable.
- * @param task_handler Callable that executes one received `Task` and returns a
- * `TaskResult` or `caf::result<TaskResult>`.
- * @return Zero after orderly worker shutdown or one after setup failure.
- */
-int run_subprocess_worker(int argc, char* argv[],
-                          std::function<caf::result<TaskResult>(const Task&)> task_handler);
 
 /**
  * @brief Monotonic event offsets from job start, in nanoseconds.
@@ -515,6 +498,8 @@ class TaskExecutorRegistry {
     /**
      * @brief Register a subprocess task executor.
      *
+     * Running an isolated unit requires a PMIx build and a launcher that supports
+     * dynamic jobs, termination requests, and exit notifications.
      * The executable path cannot contain command-line arguments because MIAOW supplies
      * the arguments required for parent registration.
      *
@@ -541,14 +526,6 @@ class TaskExecutorRegistry {
     bool has_subprocess_executor() const;
 
   private:
-    // SubprocessState enforces its own deadline on requests to the child.
-    bool is_subprocess(TaskExecutorId task_executor_id) const;
-
-    // Create an executor with actor-owned lifecycle state for subprocess execution
-    std::unique_ptr<TaskExecutor>
-    make_executor(TaskExecutorId task_executor_id,
-                  core::SubprocessState& subprocess_state) const;
-
     using TaskExecutorFactory = std::function<std::unique_ptr<TaskExecutor>()>;
 
     struct SubprocessRegistration {
@@ -562,10 +539,16 @@ class TaskExecutorRegistry {
     std::unordered_map<TaskExecutorId, Registration> registrations_;
     TaskExecutorId next_task_executor_id_{1};
 
-    friend class Job;
     friend class SimulationUnit;
-    friend class core::SubprocessState;
+    friend class core::ProcessManager;
 };
+
+/// Run one simulation unit using an in-process executor from the child's registry.
+/// Pass the arguments supplied by the launching process manager unchanged.
+/// The unit retains its executor across tasks. Return zero after orderly shutdown
+/// or one if the worker cannot start.
+int run_subprocess_worker(int argc, char* argv[], const TaskExecutorRegistry& registry,
+                          TaskExecutorId executor);
 
 /**
  * @brief Runtime options for model-independent orchestration behaviour.
@@ -620,6 +603,9 @@ struct RuntimeOptions {
     /// Root for run directories containing job records and subprocess diagnostics.
     /// An empty value disables records and uses temporary subprocess log directories.
     std::string output_root_;
+
+    /// Time from PMIx accepting a spawn request until the child's executor is ready.
+    std::chrono::milliseconds subprocess_startup_timeout_{std::chrono::seconds(5)};
 
     /// Time allowed for subprocess shutdown before forced termination; non-positive
     /// values force immediate termination. Includes the active call and child cleanup.
@@ -714,43 +700,42 @@ class WorkflowController {
  */
 class SimulationUnit {
   public:
-    ~SimulationUnit();
+    ~SimulationUnit() = default;
     SimulationUnit(SimulationUnit&&) noexcept;
     SimulationUnit& operator=(SimulationUnit&&) noexcept;
     SimulationUnit(const SimulationUnit&) = delete;
     SimulationUnit& operator=(const SimulationUnit&) = delete;
 
     /// @cond
-    // CAF constructs unit state on first dispatch with its execution context
-    SimulationUnit(caf::event_based_actor* self, TaskExecutorId executor_id,
-                   std::shared_ptr<const TaskExecutorRegistry> task_executor_registry,
-                   caf::actor subprocess_registration_actor,
-                   std::uint16_t subprocess_registration_port,
-                   std::chrono::milliseconds task_request_timeout,
-                   std::chrono::milliseconds subprocess_shutdown_grace_period,
-                   std::string log_directory, caf::actor job_actor);
+    SimulationUnit(caf::event_based_actor* self,
+                   TaskExecutorRegistry::TaskExecutorFactory factory,
+                   const caf::actor& parent_actor, caf::actor process_manager);
     caf::behavior make_behavior();
     /// @endcond
 
   private:
-    std::shared_ptr<const TaskExecutorRegistry> task_executor_registry_;
-    std::unique_ptr<core::SubprocessState> subprocess_state_;
-    TaskExecutorId task_executor_id_;
+    TaskExecutorRegistry::TaskExecutorFactory factory_;
     std::unique_ptr<TaskExecutor> task_executor_;
     caf::event_based_actor* self_;
-    std::chrono::milliseconds task_request_timeout_;
-    caf::disposable native_task_timeout_;
+    caf::actor process_manager_;
+
     // Store an owned snapshot for each completed task. A later call on the same
     // model may overwrite model memory while consumers still need the earlier value.
     std::unordered_map<TaskId, caf::config_value> task_outputs_;
 
-    // Resolve each referenced argument before asking the retained executor to run.
-    void fetch_inputs(TaskId task_id, Task task,
-                      std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs,
-                      bool deliver_output_to_job,
-                      caf::typed_response_promise<TaskResult> reply);
-    void execute_task(TaskId task_id, Task task, bool deliver_output_to_job,
-                      caf::typed_response_promise<TaskResult> reply);
+    // The job dispatches at most one task at a time to each unit.
+    struct PendingTask {
+        TaskId id_;
+        Task task_;
+        std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs_;
+        bool collect_;
+        caf::typed_response_promise<TaskResult> reply_;
+    };
+    std::optional<PendingTask> pending_task_;
+
+    void deliver_result(caf::typed_response_promise<TaskResult> reply, TaskResult result);
+    void fetch_inputs();
+    void missing_output(TaskId producer);
 };
 
 /**
@@ -865,7 +850,7 @@ class Job {
   private:
     void validate_for_submission() const;
     void shutdown_units();
-    void shutdown_unit(std::size_t unit_index);
+    void shutdown_unit(std::size_t unit_index, std::string failure = {});
     void prepare_tasks(std::size_t first_task_index);
     void complete_job();
     void finish_job();
@@ -881,7 +866,6 @@ class Job {
                        TaskResult task_result);
     void return_worker_slot();
     void dispatch_tasks();
-    void activate_unit(std::size_t task_index, caf::actor simulation_unit_actor);
     void prepare_inputs(std::size_t task_index);
     void send_task(std::size_t task_index);
     void write_job_record(const JobRecord& record) const;
@@ -908,7 +892,7 @@ class Job {
     caf::actor process_manager_;
     bool multiple_processes_{false};
 
-    enum class UnitState { accepting_tasks, removal_requested, stopping, failed };
+    enum class UnitState { accepting_tasks, removal_requested, reaping, stopping, failed };
 
     struct UnitBinding {
         std::string feature_id_;
@@ -917,6 +901,7 @@ class Job {
         caf::actor simulation_unit_actor_;
         std::optional<std::size_t> active_task_index_;
         UnitState state_{UnitState::accepting_tasks};
+        caf::disposable deadline_;
     };
 
     // Bindings retain identity after execution resources are released
@@ -1039,8 +1024,7 @@ class Workflow {
  * @return true when all fields were inspected successfully.
  */
 template <class Inspector> bool inspect(Inspector& inspector, Task& task) {
-    // A subprocess receives the executor arguments. The parent unit handles output
-    // collection and producer requests using the separate dispatch message fields.
+    // Output references and collection requests travel separately with dispatch.
     return inspector.object(task).fields(
         inspector.field("operation", task.operation_).fallback(std::string{}),
         inspector.field("unit_id", task.unit_id_), inspector.field("args", task.args_),
@@ -1137,8 +1121,8 @@ template <class Inspector> bool inspect(Inspector& inspector, WorkflowRecord& re
  * In a PMIx launch, each process constructs its own Runtime with the same executor
  * registrations. Rank zero submits jobs and workflows. Other ranks call
  * wait_for_shutdown() after construction.
- * Each job manages its simulation units. Each SimulationUnit owns its executor instance
- * and any subprocess resources. The controller handles unavailable units; its default
+ * Each job manages its simulation units. Each SimulationUnit owns its executor and
+ * output snapshots. The controller handles unavailable units; its default
  * policy fails the job.
  */
 class Runtime {
@@ -1164,15 +1148,14 @@ class Runtime {
     /// PMIx rank of this process, or zero for local execution.
     ProcessRank rank() const;
 
-    /// Number of processes in this run, including the coordinator.
+    /// Number of processes in this run, including the coordinator and excluding
+    /// subprocesses.
     std::size_t process_count() const;
 
     /// Rank zero owns the orchestrator and accepts application submissions.
-    bool is_coordinator() const {
-        return rank() == 0;
-    }
+    bool is_coordinator() const;
 
-    /// Wait for the coordinator on a nonzero rank and return the process exit status.
+    /// Wait for the local process manager to stop and return the process exit status.
     int wait_for_shutdown() const;
 
     /**
@@ -1198,10 +1181,13 @@ class Runtime {
     }
 
   private:
-    void start_actor_system();
-    void connect();
+    friend int run_subprocess_worker(int, char*[], const TaskExecutorRegistry&,
+                                     TaskExecutorId);
+    Runtime(const TaskExecutorRegistry&, RuntimeOptions, std::uint16_t parent_port,
+            std::uint64_t launch_id, TaskExecutorId executor);
+    void start_actor_system(std::uint16_t parent_port, TaskExecutorId executor);
+    void connect(std::uint16_t parent_port, TaskExecutorId executor);
     caf::actor process_manager_actor_;
-    caf::actor subprocess_registration_actor_;
 
     // Application promises for root jobs submitted through Runtime::submit_job()
     using PendingJobs = std::unordered_map<JobId, std::promise<JobRecord>>;
@@ -1236,6 +1222,11 @@ class Runtime {
 
     // Finalize PMIx after the CAF actor system has stopped.
     std::unique_ptr<core::PmixSession> session_;
+
+    // Launch ID of the current process. The coordinator process and all other
+    // processes started in the initial application launch (e.g., by Slurm or
+    // PRRTE) use zero. Subprocesses launched by MIAOW receive a nonzero ID.
+    std::uint64_t process_launch_id_;
 
     // CAF actor system configuration for this runtime instance
     std::shared_ptr<caf::actor_system_config> actor_system_config_;

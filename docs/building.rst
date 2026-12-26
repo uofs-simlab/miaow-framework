@@ -42,7 +42,7 @@ Standalone single-configuration builds default to ``Release``. Select another bu
 
 ``CITATION.cff`` is the single source for the software version. Use ``version: "0.3.0-dev"`` during development and ``version: "0.3.0"`` for a release; CMake extracts ``0.3.0`` and automatically reconfigures when the citation file changes.
 
-With ``BUILD_TESTING=ON`` (the default), CMake builds a Boost.Test checker for each regression workload, the lifecycle and BMI dispatch test drivers, and the seven examples required by the standard regression suite: ``00_hello``, ``01_heat``, ``03_dynamic_bmi``, ``04_workflow``, ``07_job_controller``, ``09_bmi_operations``, and ``10_model_coupling``. Their tests are registered even with ``BUILD_EXAMPLES=OFF``. See :ref:`build-options` for the components built in each configuration, and :ref:`building-examples` to select additional examples.
+With ``BUILD_TESTING=ON`` (the default), CMake builds a Boost.Test checker for each enabled regression workload, the lifecycle and BMI dispatch test drivers, and the seven examples required by the standard regression suite: ``00_hello``, ``01_heat``, ``03_dynamic_bmi``, ``04_workflow``, ``07_job_controller``, ``09_bmi_operations``, and ``10_model_coupling``. Their tests are registered even with ``BUILD_EXAMPLES=OFF``. Tests that launch subprocesses, including the dynamic BMI example and subprocess shutdown tests, require ``MIAOW_USE_PMIX=ON`` and ``prterun``. See :ref:`build-options` for the components built in each configuration, and :ref:`building-examples` to select additional examples.
 
 Run the tests enabled in the current build with the following command:
 
@@ -59,7 +59,7 @@ A single test can be selected by name with the following command:
 PMIx and PRRTE
 --------------
 
-To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the startup and model coupling tests when it finds ``prterun``.
+To build the :ref:`distributed-runtime` support, make the PMIx client library available through ``pkg-config``. The installed CMake package also looks up PMIx when built with this option. On macOS, ``brew install prrte`` installs PMIx and the ``prterun`` launcher. With testing enabled, CMake registers the distributed and subprocess tests when it finds ``prterun``.
 
 The ``pmix`` preset enables ``MIAOW_USE_PMIX`` in ``build/pmix``. It inherits the default build settings and keeps its CMake cache separate from the default build.
 
@@ -67,11 +67,11 @@ The ``pmix`` preset enables ``MIAOW_USE_PMIX`` in ``build/pmix``. It inherits th
 
    cmake --preset pmix
    cmake --build --preset pmix
-   ctest --preset pmix -L distributed
+   ctest --preset pmix -L 'distributed|subprocess'
 
-CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job explicitly selects ranks 1 and 2. The next two jobs use automatic placement and run on ranks 0 and 1, then 2 and 0.
+CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job launches isolated units on ranks 1 and 2 before any other job connects them. The tests repeat the coupling directly on those ranks and check that automatic placement uses ranks 0 and 1, then 2 and 0. Separate transfers check that a null output reaches the consumer across ranks, between children on one rank, and between isolated and in-process units.
 
-Launch a distributed application with ``prterun -n 2 ./simulation`` or, on a cluster with the Slurm PMIx plugin, ``srun --mpi=pmix -n 2 ./simulation``. For Slurm, use a compatible site installation of PMIx. PRRTE is only required for launches through ``prterun``.
+Launch a distributed application with ``prterun -n 2 ./simulation`` or, on a cluster with the Slurm PMIx plugin, ``srun --mpi=pmix -n 2 ./simulation``. For Slurm, use a compatible site installation of PMIx. Reserve slots for the shared processes and each simultaneously live isolated child. The launcher must support dynamic PMIx jobs, termination requests, and completion notifications for isolated execution.
 
 .. _building-examples:
 
@@ -317,13 +317,13 @@ Distributed execution and installation
    * - `miaow_distributed_model_coupling_2`_
      - `distributed_model_coupling.cpp`_
 
-       Couples two heat models with automatic placement and transfers a null output in the reverse direction.
-     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Rank 0 receives the null value.
+       Couples two heat models with automatic placement. Passes null outputs between ranks and between isolated units on the same rank or different ranks.
+     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Each consumer receives the null value.
    * - `miaow_distributed_model_coupling_3`_
      - `distributed_model_coupling.cpp`_
 
-       Places the models on ranks 1 and 2, then submits two jobs without specifying ranks.
-     - The next two jobs use ranks 0 and 1, then 2 and 0. Each job matches the single-process temperatures and model times.
+       Couples isolated models on ranks 1 and 2, transfers null outputs between isolated and in-process units in both directions, and repeats the coupling in-process.
+     - Both consumers receive null. The next two jobs use ranks 0 and 1, then 2 and 0. Every coupling job matches the single-process temperatures and model times.
    * - `miaow_installed_package`_
      - `installed_package/main.cpp`_
 
@@ -554,16 +554,21 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 
        Submits a task to a missing worker executable, followed by work on an independent unit, with one worker slot.
      - The first task records a launch failure. The independent task gets the worker slot and succeeds.
+   * - `miaow_subprocess_startup_timeout`_
+     - `simulation_unit_lifecycle.hpp`_ and `delayed_subprocess.sh`_
+
+       Sets a one-second startup deadline and launches a child that sleeps for three seconds without registering.
+     - The first task reports a startup timeout and a termination request. An independent unit then uses the only worker slot successfully.
    * - `miaow_subprocess_shutdown_within_grace`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
-       Times out a child task that subsequently returns and completes destructor cleanup within the shutdown grace period.
-     - The child exits normally and writes its cleanup marker. The active and queued tasks fail once with one unit-failure report, the queued task never dispatches, new work on the failed unit is rejected, and the worker slot becomes available only after the child is reaped.
+       Reopens a locked file after the child completes its first task. The second task times out and the child completes cleanup within the shutdown grace period.
+     - The parent reacquires the lock while the child is alive. The child exits normally and writes its cleanup marker. The active and queued tasks fail once with one unit-failure report, the queued task never dispatches, new work on the failed unit is rejected, and the worker slot becomes available only after the child is reaped.
    * - `miaow_subprocess_shutdown_grace_expired`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
-       Times out a child task whose destructor cleanup exceeds the configured grace period.
-     - The child starts cleanup but is terminated by SIGKILL before finishing it. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
+       Reopens a locked file after the child completes its first task. The second task times out and cleanup exceeds the shutdown grace period.
+     - The parent reacquires the lock while the child is alive. PMIx terminates the child during cleanup. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
 
 
 .. _miaow_distributed_runtime: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/CMakeLists.txt
@@ -580,6 +585,8 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 .. _miaow_distributed_model_coupling_2: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
 .. _distributed_model_coupling.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/distributed_model_coupling.cpp
 .. _miaow_distributed_model_coupling_3: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
+.. _miaow_subprocess_startup_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/subprocess_startup_timeout.json
+.. _delayed_subprocess.sh: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/delayed_subprocess.sh
 .. _miaow_example_00_hello: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/CMakeLists.txt
 .. _00_hello/hello.hpp: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/hello.hpp
 .. _miaow_example_01_heat: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/01_heat/CMakeLists.txt
@@ -749,7 +756,7 @@ The following top-level CMake options are available when building MIAOW:
      - Semicolon-separated list of examples selected by ``BUILD_EXAMPLES``; testing includes its required examples independently
    * - ``-DMIAOW_USE_PMIX``
      - ``OFF``
-     - Enable process discovery and CAF registration for jobs launched with PMIx
+     - Enable distributed execution and subprocess launches through PMIx
    * - ``-DMIAOW_BOOST_PROVIDER``
      - ``auto``
      - Use ``system`` for a Boost CMake package, ``fetch`` to build Boost.Test from source, or ``auto`` to try the package first and fetch it if unavailable.

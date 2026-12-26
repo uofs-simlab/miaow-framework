@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -19,7 +20,8 @@
 #include <string>
 #include <utility>
 
-#include <sys/wait.h>
+#include <signal.h>
+#include <sys/file.h>
 
 #include "miaow.hpp"
 #include "task_output_observer.hpp"
@@ -357,6 +359,9 @@ class SubprocessShutdownController final : public miaow::JobController {
           counter_executor_(counter_executor), worker_config_(std::move(worker_config)) {}
 
     void initialize(miaow::Job& job) override {
+        // Hold an inheritable file lock across the PMIx launch.
+        lock_parent_file();
+
         target_ = job.add_unit("subprocess", subprocess_executor_);
         other_ = job.add_unit("other", counter_executor_);
         const miaow::TaskId configure = job.add_task(target_, "configure", worker_config_);
@@ -372,6 +377,10 @@ class SubprocessShutdownController final : public miaow::JobController {
                 job.record(task_id)->status_ == miaow::TaskStatus::succeeded) {
                 child_pid_ =
                     static_cast<pid_t>(caf::get<std::int64_t>(job.output(task_id)));
+                // A child that inherited the descriptor would keep the lock alive.
+                lock_file_.reset();
+                lock_parent_file();
+
                 job.add_task(target_, "delay");
                 job.add_task(target_, "queued");
                 const miaow::TaskId other_increment = job.add_task(other_, "increment");
@@ -391,11 +400,9 @@ class SubprocessShutdownController final : public miaow::JobController {
         if (!failed_units.empty()) {
             rejected_closed_unit_ = rejects_new_task(job, {target_, "increment"});
 
-            // Only the owning parent can verify that the child was already reaped
-            int wait_status = 0;
+            // PRRTE owns the local child. Signal zero checks whether its PID still exists.
             child_reaped_before_callback_ =
-                child_pid_ > 0 && ::waitpid(child_pid_, &wait_status, WNOHANG) == -1 &&
-                errno == ECHILD;
+                child_pid_ > 0 && ::kill(child_pid_, 0) == -1 && errno == ESRCH;
         }
     }
 
@@ -411,9 +418,19 @@ class SubprocessShutdownController final : public miaow::JobController {
     }
 
   private:
+    void lock_parent_file() {
+        const auto& directory =
+            caf::get<std::string>(worker_config_.container().at("output_directory"));
+        lock_file_.reset(std::fopen((directory + ".lock").c_str(), "a"));
+        if (!lock_file_ || ::flock(::fileno(lock_file_.get()), LOCK_EX | LOCK_NB) != 0) {
+            throw std::runtime_error("could not acquire the parent file lock");
+        }
+    }
+
     miaow::TaskExecutorId subprocess_executor_;
     miaow::TaskExecutorId counter_executor_;
     caf::config_value::dictionary worker_config_;
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> lock_file_{nullptr, std::fclose};
     miaow::SimulationUnitId target_{0};
     miaow::SimulationUnitId other_{0};
     caf::config_value::list callbacks_;
@@ -475,12 +492,15 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
     } else if (scenario_name == "replacement_after_failure") {
         const miaow::TaskExecutorId failing = registry.add<CounterTaskExecutor>(true);
         controller = std::make_unique<ReplacementController>(counter, failing, policy);
-    } else if (scenario_name == "subprocess_launch_failure") {
-        const miaow::TaskExecutorId subprocess =
-            registry.add_subprocess((output_root / "missing-worker").string());
-        const miaow::SimulationUnitId missing = job.add_unit("missing", subprocess);
+    } else if (scenario_name == "subprocess_launch_failure" ||
+               scenario_name == "subprocess_startup_timeout") {
+        const std::string executable = scenario_name == "subprocess_launch_failure"
+                                           ? (output_root / "missing-worker").string()
+                                           : MIAOW_DELAYED_SUBPROCESS_PATH;
+        const miaow::TaskExecutorId subprocess = registry.add_subprocess(executable);
+        const miaow::SimulationUnitId target = job.add_unit("target", subprocess);
         const miaow::SimulationUnitId independent = job.add_unit("independent", counter);
-        job.add_task(missing, "increment");
+        job.add_task(target, "increment");
         const miaow::TaskId independent_increment = job.add_task(independent, "increment");
         job.request_output(independent_increment);
         controller = std::make_unique<SubprocessLaunchFailureController>(policy);
