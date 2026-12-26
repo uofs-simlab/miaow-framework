@@ -20,7 +20,7 @@ void Runtime::connect(std::uint16_t parent_port, TaskExecutorId executor) {
     caf::scoped_actor self{system};
     std::string host = core::subprocess_registration_host;
     std::uint16_t port = 0;
-    if (!launch_id_) {
+    if (!process_launch_id_) {
         // Rank zero accepts registrations. Higher ranks accept connections
         // from lower ranks, so rank one only ever initiates peer connections.
         if (rank() != 1) {

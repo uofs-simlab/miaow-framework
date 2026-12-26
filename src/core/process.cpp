@@ -191,7 +191,7 @@ void ProcessManager::prepare_inputs(JobId job, SimulationUnitId receiver,
 }
 
 caf::behavior ProcessManager::make_behavior() {
-    if (!launch_id_ && session_->rank_ == 0) {
+    if (!process_launch_id_ && session_->rank_ == 0) {
         managers_.resize(session_->process_count_);
         managers_[0] = caf::actor_cast<caf::actor>(self_);
         endpoints_.resize(session_->process_count_);
@@ -204,26 +204,27 @@ caf::behavior ProcessManager::make_behavior() {
         [this](caf::open_atom, const caf::actor& parent, std::uint16_t port,
                TaskExecutorId executor) {
             self_->monitor(parent, [this](const caf::error& reason) {
-                if (reason && !launch_id_) {
+                if (reason && !process_launch_id_) {
                     PmixSession::abort("Lost connection to rank 0: " +
                                        caf::to_string(reason));
                 }
                 self_->quit(reason);
             });
 
-            if (launch_id_) {
+            if (process_launch_id_) {
                 launching_manager_ = parent;
             }
 
             // Register as the sender. Runtime owns the startup deadline.
             auto reply = self_->make_response_promise<caf::pong_atom>();
             auto registration =
-                launch_id_ ? self_->mail(register_subprocess_atom_v, launch_id_, executor)
-                                 .request(parent, caf::infinite)
-                           : self_
-                                 ->mail(register_process_atom_v, session_->rank_,
-                                        session_->hostname_, port)
-                                 .request(parent, caf::infinite);
+                process_launch_id_
+                    ? self_->mail(register_subprocess_atom_v, process_launch_id_, executor)
+                          .request(parent, caf::infinite)
+                    : self_
+                          ->mail(register_process_atom_v, session_->rank_,
+                                 session_->hostname_, port)
+                          .request(parent, caf::infinite);
             std::move(registration)
                 .then([reply](caf::pong_atom) mutable { reply.deliver(caf::pong_atom_v); },
                       [reply](const caf::error& error) mutable { reply.deliver(error); });
@@ -369,7 +370,7 @@ caf::behavior ProcessManager::make_behavior() {
                                                     "logs" / ("job_" + std::to_string(job)))
                                                        .string();
             }
-            const std::uint64_t id = isolated ? next_launch_id_++ : 0;
+            const std::uint64_t id = isolated ? next_subprocess_launch_id_++ : 0;
             placement->second.units_[unit] = {rank, id};
             return self_
                 ->mail(caf::spawn_atom_v, executor, unit, placement->second.log_directory_,
@@ -403,9 +404,10 @@ caf::behavior ProcessManager::make_behavior() {
             }
         },
         [this](caf::spawn_atom, TaskExecutorId executor, SimulationUnitId unit_id,
-               const std::string& directory, std::uint64_t launch_id) {
+               const std::string& directory, std::uint64_t requested_launch_id) {
             return spawn(executor, unit_id, directory,
-                         caf::actor_cast<caf::actor>(self_->current_sender()), launch_id);
+                         caf::actor_cast<caf::actor>(self_->current_sender()),
+                         requested_launch_id);
         },
         [this](spawn_result_atom, std::uint64_t id, std::string job_namespace,
                const std::string& error) {
@@ -447,12 +449,12 @@ caf::behavior ProcessManager::make_behavior() {
             }
         },
         [this](caf::get_atom, TaskResult result) -> caf::result<TaskResult> {
-            if (!launch_id_) {
+            if (!process_launch_id_) {
                 return result;
             }
             // Only the launching process owns the stdout and stderr files.
             auto reply = self_->make_response_promise<TaskResult>();
-            reply.delegate(launching_manager_, caf::get_atom_v, launch_id_,
+            reply.delegate(launching_manager_, caf::get_atom_v, process_launch_id_,
                            std::move(result));
             return reply;
         },
@@ -482,11 +484,14 @@ caf::behavior ProcessManager::make_behavior() {
         }};
 }
 
+// A zero requested_launch_id means the selected rank creates the unit locally.
+// For isolated execution, the rank launches a subprocess. Its manager receives
+// the same nonzero ID and creates the unit using its own executor registry.
 caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
                                               SimulationUnitId unit_id,
                                               const std::string& log_directory,
                                               caf::actor parent_actor,
-                                              std::uint64_t launch_id) {
+                                              std::uint64_t requested_launch_id) {
     const auto entry = registry_->registrations_.find(executor_id);
     if (entry == registry_->registrations_.end()) {
         return caf::make_error(caf::sec::runtime_error,
@@ -500,7 +505,9 @@ caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
         caf::actor unit =
             self_->spawn(caf::actor_from_state<SimulationUnit>, std::move(factory),
                          parent_actor, caf::actor_cast<caf::actor>(self_));
-        if (launch_id_) {
+
+        // A subprocess hosts one simulation unit and exits when that unit stops.
+        if (process_launch_id_) {
             self_->monitor(unit, [this](const caf::error& reason) { self_->quit(reason); });
             auto reply = self_->make_response_promise<caf::actor>();
             reply.delegate(unit, caf::open_atom_v);
@@ -512,18 +519,22 @@ caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
         return unit;
     }
 
-    if (launch_id_) {
+    // Subprocesses cannot launch further subprocesses.
+    if (process_launch_id_) {
         return caf::make_error(caf::sec::invalid_argument,
                                "a child requires an in-process executor");
     }
     const auto& registration =
         std::get<TaskExecutorRegistry::SubprocessRegistration>(entry->second);
-    Child& child = children_[launch_id];
+
+    // The child returns this ID when it registers with the launching manager.
+    Child& child = children_[requested_launch_id];
     child.unit_id_ = unit_id;
     child.job_actor_ = std::move(parent_actor);
     child.job_monitor_ =
-        self_->monitor(child.job_actor_,
-                       [this, launch_id](const caf::error&) { stop(launch_id); });
+        self_->monitor(child.job_actor_, [this, requested_launch_id](const caf::error&) {
+            stop(requested_launch_id);
+        });
     try {
         child.paths_ = make_subprocess_paths(log_directory, unit_id);
         // Resolve the path here so a missing executable fails this unit before
@@ -531,14 +542,15 @@ caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
         const auto executable = std::filesystem::canonical(registration.executable_);
         session_->spawn({executable.string(), "--parent-registration-port",
                          std::to_string(subprocess_port_), "--launch-id",
-                         std::to_string(launch_id), "--caf-scheduler-policy",
+                         std::to_string(requested_launch_id), "--caf-scheduler-policy",
                          registration.scheduler_policy_, "--caf-scheduler-threads",
                          std::to_string(registration.scheduler_threads_), "--stdout",
                          child.paths_->stdout_path_.string(), "--stderr",
                          child.paths_->stderr_path_.string()},
-                        launch_id);
-        child.timer_ = self_->run_delayed(startup_timeout_, [this, launch_id] {
-            stop(launch_id, "subprocess startup timed out before the executor was ready");
+                        requested_launch_id);
+        child.timer_ = self_->run_delayed(startup_timeout_, [this, requested_launch_id] {
+            stop(requested_launch_id,
+                 "subprocess startup timed out before the executor was ready");
         });
     } catch (const std::exception& exception) {
         std::string reason =
@@ -547,7 +559,7 @@ caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
                                                 exception.what(),
                                             *child.paths_, std::nullopt)
                 : exception.what();
-        children_.erase(launch_id);
+        children_.erase(requested_launch_id);
         return caf::make_error(caf::sec::request_receiver_down, std::move(reason));
     }
     child.registration_ = self_->make_response_promise<caf::actor>();
@@ -591,6 +603,7 @@ void ProcessManager::terminate(std::uint64_t id) {
 // Only PMIx completion releases the slot. A forced stop can report status zero.
 void ProcessManager::finish(std::uint64_t id, std::optional<int> status) {
     Child& child = children_.at(id);
+    child.keep_logs_ = child.keep_logs_ || status != 0 || child.termination_requested_;
     if (!child.stopping_) {
         child.failure_ = child.simulation_unit_actor_
                              ? "subprocess exited unexpectedly"
