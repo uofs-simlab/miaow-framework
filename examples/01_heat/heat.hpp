@@ -5,6 +5,7 @@
  */
 
 #include <exception>
+#include <filesystem>
 #include <utility>
 
 #include "bmi_heat.hxx" // Statically linked BMI model
@@ -17,7 +18,9 @@ namespace miaow::examples::heat {
 inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
     // Select the model initialization file
     caf::config_value::dictionary heat_config;
-    heat_config.insert("init_config", "./data/configs/config_400x400.txt");
+    heat_config.insert(
+        "init_config",
+        std::filesystem::absolute("data/configs/config_400x400.txt").string());
 
     // Register the statically linked heat model and create the runtime
     const miaow::TaskExecutorId heat =

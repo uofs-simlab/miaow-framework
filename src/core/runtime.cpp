@@ -82,7 +82,7 @@ static std::string allocate_run_directory(const RuntimeOptions& runtime_options)
         !std::filesystem::create_directory(run_directory_path(runtime_options, run_id))) {
         ++run_id;
     }
-    return run_directory_path(runtime_options, run_id).string();
+    return std::filesystem::absolute(run_directory_path(runtime_options, run_id)).string();
 }
 
 // Initialize CAF global meta objects exactly once in a thread-safe way
