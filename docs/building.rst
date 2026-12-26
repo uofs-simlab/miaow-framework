@@ -92,15 +92,15 @@ Each model-backed example accepts a ``MIAOW_<MODEL_NAME>_MODEL_ROOT`` override. 
 Regression tests
 ----------------
 
-CI runs the simulation-unit lifecycle cases and the regression tests for the default examples when a pull request is opened, reopened, or updated, and on pushes to ``main``. To run the same suite locally:
+CI runs the regression tests without PMIx when a pull request is opened, reopened, or updated, and on pushes to ``main``. To run the same suite locally:
 
 .. code-block:: sh
 
-   cmake -S . -B build -DBUILD_TESTING=ON -DBUILD_EXAMPLES=OFF
+   cmake -S . -B build -DBUILD_TESTING=ON -DBUILD_EXAMPLES=OFF -DMIAOW_USE_PMIX=OFF
    cmake --build build
    ctest --test-dir build -L regression --no-tests=error --output-on-failure
 
-CI runs the full regression suite in parallel jobs for the regular Release build and a C++ build with AddressSanitizer, UndefinedBehaviorSanitizer, and coverage instrumentation. The compiler adds coverage counters to the framework sources under ``src/`` and the public MIAOW headers. After the instrumented tests pass, the job publishes HTML and Cobertura XML reports as the ``cpp-coverage`` artifact.
+With PMIx enabled, the distributed runtime job selects tests labelled ``distributed`` or ``subprocess``. The sanitizer job runs every test registered in the PMIx build, including the single-process regression tests. It enables AddressSanitizer and UndefinedBehaviorSanitizer for C++ and collects coverage for the framework sources under ``src/`` and the public MIAOW headers. After the instrumented tests pass, the job publishes HTML and Cobertura XML reports as the ``cpp-coverage`` artifact.
 
 On GitHub, click **Actions**, select the **CI** workflow, and open the run for your pull request or commit. On the **Summary** page, look for **Overall coverage** and, on pull requests, **Diff Coverage**. For line-by-line details, click **cpp-coverage** under **Artifacts**, extract the ZIP file, and open ``index.html`` in your browser.
 
