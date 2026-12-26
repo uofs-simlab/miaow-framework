@@ -4,7 +4,7 @@ Building, testing, and installation
 Prerequisites
 -------------
 
-MIAOW requires `CMake <https://cmake.org/>`_ 3.30 or newer, a C++20 compiler, and a Fortran compiler. The CAF, JSON, and Boost provider options specify where CMake obtains these dependencies: from packages already installed on the system, by fetching and building them from source, or by trying the system first and fetching them if necessary. Boost is needed only when building the job record checker. See :ref:`build-options` for a description of the available provider settings.
+MIAOW requires `CMake <https://cmake.org/>`_ 3.28 or newer, a C++20 compiler, and a Fortran compiler. The CAF, JSON, and Boost provider options specify where CMake obtains these dependencies: from packages already installed on the system, by fetching and building them from source, or by trying the system first and fetching them if necessary. Boost is needed only when building the job record checker. See :ref:`build-options` for a description of the available provider settings.
 
 On Ubuntu, the required compiler and build tools can be installed with the following command:
 
@@ -683,7 +683,7 @@ In another project, define the executable or library that uses MIAOW and link it
 
 .. code-block:: cmake
 
-   cmake_minimum_required(VERSION 3.30)
+   cmake_minimum_required(VERSION 3.28...3.30)
 
    project(my_program LANGUAGES CXX)
 
@@ -759,7 +759,7 @@ The following top-level CMake options are available when building MIAOW:
      - Enable distributed execution and subprocess launches through PMIx
    * - ``-DMIAOW_BOOST_PROVIDER``
      - ``auto``
-     - Boost.Test provider: ``system``, ``fetch``, or ``auto``; used only for the job record checker
+     - Use ``system`` for a Boost CMake package, ``fetch`` to build Boost.Test from source, or ``auto`` to try the package first and fetch it if unavailable.
    * - ``-DMIAOW_BOOST_VERSION``
      - ``1.86.0``
      - Boost version used by the ``FetchContent`` fallback
