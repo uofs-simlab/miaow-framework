@@ -1222,7 +1222,11 @@ class Runtime {
 
     // Finalize PMIx after the CAF actor system has stopped.
     std::unique_ptr<core::PmixSession> session_;
-    std::uint64_t launch_id_;
+
+    // Launch ID of the current process. The coordinator process and all other
+    // processes started in the initial application launch (e.g., by Slurm or
+    // PRRTE) use zero. Subprocesses launched by MIAOW receive a nonzero ID.
+    std::uint64_t process_launch_id_;
 
     // CAF actor system configuration for this runtime instance
     std::shared_ptr<caf::actor_system_config> actor_system_config_;
