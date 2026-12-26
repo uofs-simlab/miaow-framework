@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.30)
+cmake_minimum_required(VERSION 3.28...3.30)
 
 # Keep the software version in citation metadata; CMake uses its numeric base
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/CITATION.cff"
@@ -66,9 +66,6 @@ miaow_validate_provider(MIAOW_CAF_PROVIDER)
 if(miaow_build_tests)
     if(NOT MIAOW_BOOST_PROVIDER STREQUAL "fetch")
         find_package(Boost CONFIG QUIET COMPONENTS unit_test_framework)
-        if(NOT TARGET Boost::unit_test_framework)
-            find_package(Boost QUIET COMPONENTS unit_test_framework)
-        endif()
     endif()
 
     if(NOT TARGET Boost::unit_test_framework)
