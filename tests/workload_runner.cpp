@@ -51,7 +51,7 @@ miaow::JobRecord run_workload(const nlohmann::json& config, miaow::RuntimeOption
                                                             options.output_root_, &outputs);
 #endif
     miaow::Runtime runtime(registry, options);
-    miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+    miaow::JobHandle job_handle = runtime.submit(job);
     return job_handle.get();
 }
 

@@ -60,17 +60,17 @@ class TwoJobsController final : public miaow::WorkflowController {
         for (const std::string label : {"A", "B"}) {
             miaow::Job job;
             job.set_max_workers(1);
-            const miaow::SimulationUnitId unit = job.add_unit(label, executor_id_);
+            const miaow::UnitHandle unit = job.add_unit(label, executor_id_);
 
             // Dependencies preserve task order within each job while jobs interleave
-            miaow::TaskId previous =
+            miaow::TaskHandle previous =
                 job.add_task(unit, "sleep", label, std::int64_t{1}, duration_ms(random));
             for (std::int64_t task_number = 2; task_number <= 6; ++task_number) {
                 previous = job.add_task(unit, previous, "sleep", label, task_number,
                                         duration_ms(random));
             }
             // Submit asynchronously so neither job has to wait for the other to finish
-            const miaow::WorkflowChildId child_id = workflow.submit_job(std::move(job));
+            const miaow::WorkflowChildId child_id = workflow.submit(job);
             std::printf("Workflow: submitted job %s as child %llu\n", label.c_str(),
                         static_cast<unsigned long long>(child_id));
             std::fflush(stdout);

@@ -26,7 +26,7 @@ void Job::write_job_record(const JobRecord& record) const {
     // Index operation names locally while task definitions remain available
     std::vector<std::string_view> operations;
     std::unordered_map<std::string_view, std::size_t> operation_ids;
-    for (const Task& task : tasks_) {
+    for (const Task& task : graph_->tasks_) {
         if (operation_ids.emplace(task.operation_, operations.size()).second) {
             operations.push_back(task.operation_);
         }
@@ -105,8 +105,8 @@ void Job::write_job_record(const JobRecord& record) const {
     const auto offset = [](std::int64_t ns) {
         return ns < 0 ? nlohmann::ordered_json(nullptr) : nlohmann::ordered_json(ns);
     };
-    for (std::size_t index = 0; index < tasks_.size(); ++index) {
-        const Task& task = tasks_[index];
+    for (std::size_t index = 0; index < graph_->tasks_.size(); ++index) {
+        const Task& task = graph_->tasks_[index];
         const TaskTiming& timing = record.task_timings_[index];
         const auto row = nlohmann::ordered_json::array(
             {index, task.unit_id_, operation_ids.at(task.operation_),

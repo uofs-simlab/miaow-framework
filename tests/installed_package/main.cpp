@@ -9,12 +9,12 @@ int main(int, char* argv[]) {
         registry.add_bmi_subprocess(miaow::DynamicBmiBackend::cpp, "unused", "sharing", 1,
                                     argv[1]);
     miaow::Job job;
-    const miaow::SimulationUnitId unit = job.add_unit("installed_worker", executor);
+    const miaow::UnitHandle unit = job.add_unit("installed_worker", executor);
 
     // Probe the worker's BMI dispatch without loading a model
     job.add_task(unit, "get_current_time");
     miaow::Runtime runtime(registry);
-    miaow::JobHandle handle = runtime.submit_job(std::move(job));
+    miaow::JobHandle handle = runtime.submit(job);
     const miaow::JobRecord record = handle.get();
     const miaow::TaskRecord& result = record.task_records_.at(0).value();
     if (result.status_ == miaow::TaskStatus::failed &&

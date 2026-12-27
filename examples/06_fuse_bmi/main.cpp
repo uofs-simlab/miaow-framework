@@ -74,7 +74,7 @@ int main(int argc, char* argv[]) {
         // Prepare one unit and one complete model run per parameter set
         miaow::Job job;
         for (const std::string& config_file : config_files) {
-            const miaow::SimulationUnitId unit =
+            const miaow::UnitHandle unit =
                 job.add_unit(std::filesystem::path(config_file).stem().string(),
                              bmi_subprocess);
             job.add_task(unit, "run", config_file);
@@ -85,7 +85,7 @@ int main(int argc, char* argv[]) {
         std::cout << "Submitting " << config_files.size() << " FUSE tasks to MIAOW...\n\n";
 
         // Submit the job
-        miaow::JobHandle job_handle = runtime.submit_job(std::move(job));
+        miaow::JobHandle job_handle = runtime.submit(job);
 
         // Wait for completion and retrieve the job record
         const miaow::JobRecord job_record = job_handle.get();
