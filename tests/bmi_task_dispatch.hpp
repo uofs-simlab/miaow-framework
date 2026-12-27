@@ -295,8 +295,7 @@ inline void setup_values(miaow::Job& job, std::unique_ptr<JobController>& contro
                 job.add_unit(mode + (fortran ? "fortran" : "cpp"), executor);
             const miaow::TaskHandle ready = job.add_task(unit, "initialize", init_config);
             const miaow::TaskHandle transferred =
-                job.add_task(unit, std::vector<miaow::TaskHandle>{ready, snapshot},
-                             "set_value", temperature, snapshot.output());
+                job.add_task(unit, ready, "set_value", temperature, snapshot.output());
             miaow::TaskHandle last =
                 job.add_task(unit, transferred, "get_value", temperature);
             last.request_output();

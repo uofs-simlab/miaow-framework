@@ -247,10 +247,10 @@ When no tasks are queued or running and the controller adds no more tasks, the j
 Job controllers
 ---------------
 
-Lifecycle hooks
-^^^^^^^^^^^^^^^
+Controller methods
+^^^^^^^^^^^^^^^^^^
 
-The following controller hooks run serially inside the job actor:
+The job actor calls the controller methods serially.
 
 - ``initialize(Job&)`` runs once before initial dispatch, and may declare units and add tasks alongside caller-provided work. If the job has no tasks after initialization, it calls ``finalize()`` and returns empty result and timing vectors.
 
@@ -258,9 +258,9 @@ The following controller hooks run serially inside the job actor:
 
 - ``finalize()`` runs once when creating the final job record, after units have shut down. It returns structured job output and also runs for empty jobs and job timeouts.
 
-Blocking a hook delays dispatch, result handling, and job timeouts.
+Blocking a controller method delays dispatch, result handling, and job timeouts.
 
-Calling ``Job::fail(reason)`` or throwing from a controller hook causes ``JobHandle::get()`` to throw instead of returning a ``JobRecord``. Runtime shutdown also produces no final job record.
+Calling ``Job::fail(reason)`` or throwing from a controller method causes ``JobHandle::get()`` to throw instead of returning a ``JobRecord``. Runtime shutdown also produces no final job record.
 
 Callback policies
 ^^^^^^^^^^^^^^^^^

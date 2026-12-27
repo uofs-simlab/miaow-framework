@@ -147,6 +147,7 @@ class DependencyController final : public miaow::JobController {
                 const miaow::TaskHandle recovery =
                     job.add_task(first_, third_increment_, "increment");
                 recovery.request_output();
+                // Exercise prerequisites supplied both explicitly and through outputs.
                 const miaow::TaskHandle recovery_sum =
                     job.add_task(second_, std::vector<miaow::TaskHandle>{join_, recovery},
                                  "sum", join_.output(), recovery.output());
@@ -470,10 +471,9 @@ make_job(miaow::TaskExecutorRegistry& registry, const nlohmann::json& config,
         const miaow::UnitHandle consumer_unit = job.add_unit("consumer", counter);
         const miaow::TaskHandle producer = job.add_task(producer_unit, "increment");
         const miaow::TaskHandle first =
-            job.add_task(consumer_unit, producer, "sum", producer.output(), 0);
+            job.add_task(consumer_unit, "sum", producer.output(), 0);
         const miaow::TaskHandle second =
-            job.add_task(consumer_unit, std::vector<miaow::TaskHandle>{producer, first},
-                         "sum", producer.output(), 0);
+            job.add_task(consumer_unit, first, "sum", producer.output(), 0);
         for (const TaskHandle& task : {producer, first, second}) {
             task.request_output();
         }

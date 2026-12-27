@@ -384,13 +384,14 @@ struct UnitFailure {
  * @brief Per-job policy for configuring units and responding to execution results.
  *
  * One controller belongs to each job and stays in the parent process. The job actor
- * serializes its hooks, so controller members accessed only by these hooks need no mutex.
- * Hooks should return promptly: blocking work delays results, shutdown, and job timeouts.
+ * calls controller methods serially, so members accessed only by these methods need
+ * no mutex. Blocking work delays results, shutdown, and job timeouts.
  *
  * Controllers add work through Job::add_task(), in task-ID order. The runtime prepares
- * and dispatches that work after the hook returns. With batch-synchronous policy, tasks
- * added during initialization form the first batch alongside caller-provided tasks;
- * tasks added by each callback form the next batch. Failed tasks count toward completion.
+ * and dispatches that work after initialize() or callback() returns. With
+ * batch-synchronous policy, tasks added during initialization form the first batch
+ * alongside caller-provided tasks. Each callback adds the next batch. Failed tasks
+ * count toward completion.
  */
 class JobController {
   public:
@@ -905,7 +906,7 @@ class Job {
     /// accepted tasks and their accepted output consumers have finished or failed.
     void remove_unit(const UnitHandle& unit);
 
-    /// Append a task before submission or during a controller hook
+    /// Append a task before submission or during initialize() or callback().
     /// Prerequisites must already be added to this job but need not have finished.
     /// Each output reference adds its producer as a prerequisite.
     /// Dispatch waits until all prerequisites succeed.
@@ -922,7 +923,8 @@ class Job {
     const std::optional<TaskRecord>& record(const TaskHandle& handle) const;
 
     /// Borrow a collected output until release. An unfinished, uncollected, released,
-    /// or explicitly null output reads as null. An invalid task ID throws.
+    /// or explicitly null output reads as null.
+    /// @throws std::invalid_argument if the handle has expired or belongs to another job.
     const caf::config_value& output(const TaskHandle& handle) const;
 
     /// Release a completed task's arguments, dependencies, output references, and
@@ -947,7 +949,7 @@ class Job {
         return add_task(Task{unit, std::forward<Args>(args)...});
     }
 
-    /// Report a job-level error from a running controller hook
+    /// Report a job-level error from initialize() or callback().
     void fail(std::string reason);
 
     /// Transfer controller ownership to the job before submission
@@ -1285,9 +1287,9 @@ class Runtime {
     /**
      * @brief Submit a configured job for asynchronous unit execution.
      *
-     * The controller's initialize(Job&) hook runs once before dispatch and may add
-     * work alongside caller-provided tasks. Controller errors
-     * propagate through JobHandle::get().
+     * JobController::initialize(Job&) runs once before dispatch and may add work
+     * alongside caller-provided tasks. Controller errors propagate through
+     * JobHandle::get().
      * @param job Job whose units, tasks, and controller are transferred to the runtime.
      * @return Handle for retrieving the completed job record.
      * @throws std::invalid_argument if the controller is null.
