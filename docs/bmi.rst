@@ -60,7 +60,9 @@ These dependencies require successful predecessors. If an operation fails, its d
 
 The bundled subprocess worker retains one ``DynamicBmiTaskExecutor`` in each child process and supports the same operations and task payloads.
 
-The exposed individual operations are ``initialize``, ``update``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries are unavailable. Indexed writes are available through BMI programs. ``get_current_time`` returns a scalar double in ``TaskResult::output_``, in the model's native time units.
+The exposed individual operations are ``initialize``, ``update``, ``update_until``, ``get_current_time``, ``get_value``, ``get_value_at_indices``, ``set_value``, and ``finalize``. Grid queries are unavailable. Indexed writes are available through BMI programs.
+
+``update_until`` takes a target time as a ``double``. ``get_current_time`` returns the current time as a ``double`` in ``TaskResult::output_``. Both times are in the model's native time units.
 
 The executor retains the model until finalization and can initialize a fresh model afterward. Dynamic models retain their loaded plugin for that lifetime. Updates, time queries, value access, and finalization require an initialized model. ``run`` and a second ``initialize`` are rejected while a model is retained. Clock tolerance applies only to complete runs.
 
