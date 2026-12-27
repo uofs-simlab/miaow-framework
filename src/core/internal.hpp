@@ -59,6 +59,7 @@ CAF_ADD_ATOM(miaow_internal_module, miaow::core, subprocess_startup_timeout_atom
              "substart")
 // Exit poll carrying the launch ID of the stopping child process
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, poll_subprocess_exit_atom, "pollsub")
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, register_process_atom, "register")
 // Request one shared worker slot for the supplied job ID
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, request_worker_slot_atom, "reqslot")
 // Grant one reserved worker slot
@@ -95,6 +96,22 @@ using PendingJobs = std::unordered_map<JobId, std::promise<JobRecord>>;
 // Application promises for root workflows submitted through Runtime::submit_workflow()
 using PendingWorkflows =
     std::unordered_map<WorkflowRequestId, std::promise<WorkflowRecord>>;
+
+inline constexpr std::chrono::seconds registration_timeout{60};
+
+class ProcessManager {
+  public:
+    caf::event_based_actor* self_;
+    PmixSession* session_;
+    caf::behavior make_behavior();
+
+    std::vector<caf::actor> managers_;
+    std::vector<std::string> hostnames_;
+    bool closing_{false};
+    void print_processes() const;
+    std::size_t registered_{1};
+    caf::typed_response_promise<caf::pong_atom> startup_;
+};
 
 // File paths and metadata for subprocess logs
 struct SubprocessPaths {
