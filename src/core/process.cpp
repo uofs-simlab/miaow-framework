@@ -238,10 +238,8 @@ void write_subprocess_error(const std::string& message) {
 // Create diagnostics separately from application-owned model output
 std::filesystem::path make_control_dir(const std::filesystem::path& log_directory) {
     if (!log_directory.empty()) {
-        const std::filesystem::path directory =
-            std::filesystem::absolute(log_directory).lexically_normal();
-        std::filesystem::create_directories(directory);
-        return directory;
+        std::filesystem::create_directories(log_directory);
+        return log_directory;
     }
 
     // Generate a unique temporary control directory when no output directory exists

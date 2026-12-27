@@ -65,9 +65,9 @@ The ``pmix`` preset enables ``MIAOW_USE_PMIX`` in ``build/pmix``. It inherits th
 
 .. code-block:: sh
 
-   cmake -S . -B build -DMIAOW_USE_PMIX=ON
-   cmake --build build --target miaow_distributed_runtime miaow_distributed_model_coupling
-   ctest --test-dir build -L distributed --no-tests=error --output-on-failure
+   cmake --preset pmix
+   cmake --build --preset pmix
+   ctest --preset pmix -L distributed
 
 CTest runs ``miaow_example_10_model_coupling`` first to generate the single-process reference. The distributed coupling tests compare all 150 temperatures and both final model times against that output and check the recorded ranks. With two processes, automatic placement uses ranks 0 and 1. With three processes, the first job explicitly selects ranks 1 and 2. The next two jobs use automatic placement and run on ranks 0 and 1, then 2 and 0.
 
@@ -314,6 +314,16 @@ Distributed execution and installation
 
        Starts two processes through PRRTE and waits for shutdown on rank 1.
      - Both runtimes report two processes and their PMIx ranks. Only rank 0 identifies itself as coordinator.
+   * - `miaow_distributed_model_coupling_2`_
+     - `distributed_model_coupling.cpp`_
+
+       Couples two heat models with automatic placement and transfers a null output in the reverse direction.
+     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Rank 0 receives the null value.
+   * - `miaow_distributed_model_coupling_3`_
+     - `distributed_model_coupling.cpp`_
+
+       Places the models on ranks 1 and 2, then submits two jobs without specifying ranks.
+     - The next two jobs use ranks 0 and 1, then 2 and 0. Each job matches the single-process temperatures and model times.
    * - `miaow_installed_package`_
      - `installed_package/main.cpp`_
 
@@ -567,6 +577,9 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 .. _miaow_simulation_unit_task_dependencies_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies_concurrent.json
 .. _miaow_simulation_unit_task_dependencies_batch_synchronous: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies_batch_synchronous.json
 .. _miaow_simulation_unit_task_dependencies_batch_synchronous_concurrent: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/unit_task_dependencies_batch_synchronous_concurrent.json
+.. _miaow_distributed_model_coupling_2: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
+.. _distributed_model_coupling.cpp: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/distributed_model_coupling.cpp
+.. _miaow_distributed_model_coupling_3: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/10_model_coupling/CMakeLists.txt
 .. _miaow_example_00_hello: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/CMakeLists.txt
 .. _00_hello/hello.hpp: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/00_hello/hello.hpp
 .. _miaow_example_01_heat: https://github.com/uofs-simlab/miaow-framework/blob/main/examples/01_heat/CMakeLists.txt
