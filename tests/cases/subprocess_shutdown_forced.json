@@ -1,0 +1,6 @@
+{
+  "input": {
+    "scenario": "subprocess_shutdown_forced",
+    "shutdown_grace_period_ms": 0
+  }
+}

@@ -24,7 +24,6 @@ sequenceDiagram
     participant S as CAF actor system
     participant O as orchestrator_actor
     participant P as process_manager_actor
-    participant Reg as subprocess_registration_actor
     participant F as workflow_actor
     participant J as job_actor
     participant U as simulation_unit_actor
@@ -42,10 +41,15 @@ sequenceDiagram
         destroy F
         F-->>S: Actor terminates<br/>after quit()
     and Job and unit cleanup
-        J-)U: shutdown_atom<br/>for each live unit
-        U->>U: Release executor<br/>For SubprocessTaskExecutor:<br/>terminate child and wait for exit
-        destroy U
-        U-->>J: CAF termination<br/>notification
+        J-)P: Stop unit
+        alt In-process unit
+            P-)U: shutdown_atom
+            U->>U: Release executor
+            U-->>P: CAF termination notification
+        else Isolated unit
+            P->>P: Stop child and wait for PMIX_EVENT_JOB_END
+        end
+        P-)J: Unit exited
         Note over J: Wait for all unit actors to terminate
         J->>J: Return Runtime shutdown error
         destroy J
@@ -58,6 +62,3 @@ sequenceDiagram
     end
     destroy P
     P-->>R: Manager terminated
-    R-)Reg: CAF exit<br/>(user_shutdown)
-    destroy Reg
-    Reg-->>S: Actor terminates

@@ -53,6 +53,7 @@ bool ensure_expected_run_dir(const std::string& expected_run_dir);
  * - `--caf_scheduler_policy <sharing|stealing>`
  * - `--task_request_timeout <seconds>`
  * - `--job_request_timeout <seconds>`
+ * - `--subprocess_startup_timeout <seconds>`
  * - `--output_root <path>`
  *
  * @param argc Number of CLI arguments.
