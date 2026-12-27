@@ -371,40 +371,29 @@ void Job::dispatch_tasks() {
         }
     }
 
-    // If there are pending tasks, available workers, and idle units,
-    // attempt to dispatch them
-    while (!pending_task_indices_.empty() && active_task_count_ < worker_limit &&
+    // Skipped tasks cannot become ready until the job handles another message.
+    auto pending = pending_task_indices_.begin();
+    while (pending != pending_task_indices_.end() && active_task_count_ < worker_limit &&
            idle_unit_count > 0) {
-        // Select the first ready task, allowing it to overtake blocked tasks
-        auto pending = pending_task_indices_.begin();
-        // Cache end() for this read-only search; obtain it anew after each erasure.
-        const auto pending_end = pending_task_indices_.end();
-        for (; pending != pending_end; ++pending) {
-            const Task& task = tasks_[*pending];
-            const std::size_t unit_index = task.unit_id_;
-
-            const UnitBinding& unit = units_[unit_index];
-            if (unit.active_task_index_) {
-                continue;
-            }
-            if (unit.state_ != UnitState::accepting_tasks &&
-                unit.state_ != UnitState::removal_requested) {
-                continue;
-            }
-
-            // advance() has already removed tasks whose prerequisites failed
-            const bool prerequisites_complete =
-                std::all_of(task.dependencies_.begin(), task.dependencies_.end(),
-                            [this](TaskId prerequisite) {
-                                return task_records_[prerequisite].has_value();
-                            });
-            if (prerequisites_complete) {
-                break;
-            }
+        const std::size_t task_index = *pending;
+        const Task& task = tasks_[task_index];
+        const std::size_t unit_index = task.unit_id_;
+        UnitBinding& unit = units_[unit_index];
+        if (unit.active_task_index_ || (unit.state_ != UnitState::accepting_tasks &&
+                                        unit.state_ != UnitState::removal_requested)) {
+            ++pending;
+            continue;
         }
 
-        if (pending == pending_end) {
-            break;
+        // advance() has already removed tasks whose prerequisites failed
+        const bool prerequisites_complete =
+            std::all_of(task.dependencies_.begin(), task.dependencies_.end(),
+                        [this](TaskId prerequisite) {
+                            return task_records_[prerequisite].has_value();
+                        });
+        if (!prerequisites_complete) {
+            ++pending;
+            continue;
         }
 
         // Leave the task queued until the grant arrives and readiness is rechecked.
@@ -418,12 +407,8 @@ void Job::dispatch_tasks() {
             return;
         }
 
-        const std::size_t task_index = *pending;
-        const std::size_t unit_index = tasks_[task_index].unit_id_;
-
         // Send producer addresses with the task. The job schedules using completion
         // records; the consumer obtains each referenced value directly from its owner.
-        const Task& task = tasks_[task_index];
         Task execution_task{task.unit_id_, task.operation_, task.args_};
         execution_task.task_output_dir_ = task.task_output_dir_;
         std::vector<std::tuple<std::size_t, TaskId, caf::actor>> inputs;
@@ -434,7 +419,6 @@ void Job::dispatch_tasks() {
         }
 
         // Start the unit actor when its first task is dispatched
-        UnitBinding& unit = units_[unit_index];
         if (!unit.simulation_unit_actor_) {
             const std::string log_directory =
                 run_directory_.empty() ? std::string{}
@@ -458,7 +442,7 @@ void Job::dispatch_tasks() {
         // Remove the selected task from the queue and occupy one task slot
         const caf::actor& simulation_unit_actor = unit.simulation_unit_actor_;
         unit.active_task_index_ = task_index;
-        pending_task_indices_.erase(pending);
+        pending = pending_task_indices_.erase(pending);
         // Any shared reservation now belongs to the dispatched task.
         worker_slot_granted_ = false;
         ++active_task_count_;
