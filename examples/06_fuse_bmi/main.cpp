@@ -4,11 +4,11 @@
  *
  * Configure, build, and run from the repository root:
  *
- *   cmake -S . -B build -DBUILD_EXAMPLES=ON \
+ *   cmake -S . -B build -DBUILD_EXAMPLES=ON -DMIAOW_USE_PMIX=ON \
  *       -DMIAOW_EXAMPLES=06_fuse_bmi -DMIAOW_FUSE_FETCH_DATA=ON
  *   cmake --build build --target miaow_fuse_bmi
  *   cd examples/06_fuse_bmi
- *   ./miaow_fuse_bmi --max_workers 6 --task_request_timeout 900 \
+ *   prterun -n 1 ./miaow_fuse_bmi --max_workers 6 --task_request_timeout 900 \
  *       --job_request_timeout 14400
  *
  * CMake resolves the FUSE grid data, uses the tracked parameter sets, and

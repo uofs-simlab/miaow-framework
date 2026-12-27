@@ -184,7 +184,7 @@ For example, ``job.add_task(unit, "sum", miaow::output_of(producer_id), 3)`` wai
 #. Before reporting completion, the producing ``SimulationUnit`` stores ``TaskResult::output_`` in ``task_outputs_`` under the producer task ID. Later tasks on that unit store their outputs under their own IDs.
 #. For each entry in ``Task::output_references_``, ``Job::send_task()`` sends the consuming unit the index in ``Task::args_`` to fill, the producer task ID, and the producing unit's ``caf::actor`` handle.
 #. ``SimulationUnit::fetch_inputs()`` reads from its own ``task_outputs_`` when both tasks belong to the same unit. For another unit's output, it sends ``core::fetch_output_atom_v`` and the producer task ID to that unit, which replies directly with the value.
-#. Once all referenced arguments have been filled, ``fetch_inputs()`` calls ``execute_task()``.
+#. Once all inputs are ready, ``fetch_inputs()`` requests authorization from the job actor. The job actor starts the task timeout and delegates execution back to the simulation unit.
 
 Releasing task data and removing simulation units
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -426,9 +426,3 @@ Builds without usable Git metadata retain the configured numeric version. Rebuil
 .. note::
 
    CAF has a binary-deserialization limitation for null entries in ``caf::config_value`` lists and dictionaries, which also applies to structured task and job output. A null value for the entire output (``caf::config_value{}``) is supported.
-
-Limitations
------------
-
-- Each subprocess runs on the same node as the rank that launches it.
-- MIAOW has been tested on Linux and macOS. Microsoft Windows is not currently supported, and there are no immediate plans to support it.

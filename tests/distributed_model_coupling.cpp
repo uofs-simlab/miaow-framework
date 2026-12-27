@@ -89,6 +89,8 @@ int main(int argc, char* argv[]) {
     };
 
     if (runtime.process_count() == 2) {
+        // With both ranks omitted, round-robin placement assigns the source to rank 0
+        // and the receiver to rank 1.
         const bool passed = check_job(make_job(heat, config), 0, 1) &&
                             check_null(coupling, coupling, 1, 0) &&
                             check_null(isolated_coupling, isolated_coupling, 0, 1) &&
@@ -96,8 +98,9 @@ int main(int argc, char* argv[]) {
         return passed ? 0 : 1;
     }
 
-    // Start with isolated units before any job connects ranks 1 and 2. Explicit placement
-    // leaves the round-robin order unchanged and automatic placement spans jobs.
+    // Start with isolated units before any job connects ranks 1 and 2.
+    // Explicit placement leaves the next automatic rank at 0. The last two jobs
+    // share the round-robin sequence, wrapping from 2 to 0.
     const bool passed = check_job(make_job(isolated_coupling, config, 1, 2), 1, 2) &&
                         check_null(isolated_coupling, coupling, 1, 2) &&
                         check_null(coupling, isolated_coupling, 1, 2) &&

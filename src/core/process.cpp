@@ -163,15 +163,16 @@ void ProcessManager::prepare_inputs(JobId job, SimulationUnitId receiver,
         const auto [lower, higher] =
             std::minmax(placement.units_.at(receiver), placement.units_.at(sources.back()));
         sources.pop_back();
-        const auto [rank, local] = lower;
-        const auto [peer, remote] = higher;
-        const std::tuple key{rank, peer, local, remote};
-        if (rank == peer || (rank == 0 && !local && !remote) ||
+        const auto [rank, local_launch_id] = lower;
+        const auto [peer, remote_launch_id] = higher;
+        const std::tuple key{rank, peer, local_launch_id, remote_launch_id};
+        if (rank == peer || (rank == 0 && !local_launch_id && !remote_launch_id) ||
             placement.connected_.contains(key)) {
             continue;
         }
         const auto& [host, port] = endpoints_[peer];
-        self_->mail(caf::connect_atom_v, host, port, local, remote, peer)
+        self_
+            ->mail(caf::connect_atom_v, host, port, local_launch_id, remote_launch_id, peer)
             .request(managers_[rank], registration_timeout)
             .then(
                 [this, job, receiver, sources = std::move(sources), key,
@@ -292,18 +293,19 @@ caf::behavior ProcessManager::make_behavior() {
             return caf::pong_atom_v;
         },
         [this](caf::connect_atom, std::string host, std::uint16_t port,
-               std::uint64_t local_id, std::uint64_t remote_id,
+               std::uint64_t local_launch_id, std::uint64_t remote_launch_id,
                ProcessRank peer_rank) -> caf::result<caf::pong_atom> {
             auto reply = self_->make_response_promise<caf::pong_atom>();
-            auto introduce = [this, reply, local_id, remote_id](caf::actor peer) mutable {
+            auto introduce = [this, reply, local_launch_id,
+                              remote_launch_id](caf::actor peer) mutable {
                 // Each manager must deserialize the other child handle over the
                 // direct connection so CAF learns the route in both directions.
-                caf::actor local = local_actor(local_id);
+                caf::actor local = local_actor(local_launch_id);
                 if (!local) {
                     reply.deliver(caf::make_error(caf::sec::request_receiver_down));
                     return;
                 }
-                self_->mail(caf::ping_atom_v, local, remote_id)
+                self_->mail(caf::ping_atom_v, local, remote_launch_id)
                     .request(peer, registration_timeout)
                     .then(
                         [reply](const caf::actor& remote) mutable {
@@ -368,11 +370,11 @@ caf::behavior ProcessManager::make_behavior() {
                                                     "logs" / ("job_" + std::to_string(job)))
                                                        .string();
             }
-            const std::uint64_t id = isolated ? next_subprocess_launch_id_++ : 0;
-            placement->second.units_[unit] = {rank, id};
+            const std::uint64_t launch_id = isolated ? next_subprocess_launch_id_++ : 0;
+            placement->second.units_[unit] = {rank, launch_id};
             return self_
                 ->mail(caf::spawn_atom_v, executor, unit, placement->second.log_directory_,
-                       id)
+                       launch_id)
                 .delegate(managers_[rank]);
         },
         [this](prepare_inputs_atom, JobId job, SimulationUnitId receiver,
@@ -387,9 +389,9 @@ caf::behavior ProcessManager::make_behavior() {
             if (entry == placements_.end() || !entry->second.units_.contains(unit)) {
                 return;
             }
-            const auto [rank, id] = entry->second.units_.at(unit);
-            if (id) {
-                self_->mail(shutdown_atom_v, id, std::move(failure), interrupted)
+            const auto [rank, launch_id] = entry->second.units_.at(unit);
+            if (launch_id) {
+                self_->mail(shutdown_atom_v, launch_id, std::move(failure), interrupted)
                     .send(managers_[rank]);
             } else if (actor) {
                 // A synchronous call can still be running. Notify the controller

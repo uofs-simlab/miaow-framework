@@ -546,8 +546,6 @@ void Job::send_task(std::size_t task_index) {
                 if (finishing_ || task_records_[task_index]) {
                     return;
                 }
-                UnitBinding& unit = units_[unit_index];
-                unit.deadline_.dispose();
                 if (error == caf::sec::request_timeout ||
                     is_receiver_down_or_broken_promise(error)) {
                     shutdown_unit(unit_index, caf::to_string(error));
