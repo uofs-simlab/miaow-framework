@@ -540,14 +540,22 @@ caf::result<caf::actor> ProcessManager::spawn(TaskExecutorId executor_id,
         // Resolve the path here so a missing executable fails this unit before
         // PRRTE can propagate a launch error to the entire application.
         const auto executable = std::filesystem::canonical(registration.executable_);
-        session_->spawn({executable.string(), "--parent-registration-port",
-                         std::to_string(subprocess_port_), "--launch-id",
-                         std::to_string(requested_launch_id), "--caf-scheduler-policy",
-                         registration.scheduler_policy_, "--caf-scheduler-threads",
-                         std::to_string(registration.scheduler_threads_), "--stdout",
-                         child.paths_->stdout_path_.string(), "--stderr",
-                         child.paths_->stderr_path_.string()},
-                        requested_launch_id);
+        std::vector<std::string> command{executable.string(),
+                                         "--parent-registration-port",
+                                         std::to_string(subprocess_port_),
+                                         "--launch-id",
+                                         std::to_string(requested_launch_id),
+                                         "--caf-scheduler-policy",
+                                         registration.scheduler_policy_,
+                                         "--caf-scheduler-threads",
+                                         std::to_string(registration.scheduler_threads_),
+                                         "--stdout",
+                                         child.paths_->stdout_path_.string(),
+                                         "--stderr",
+                                         child.paths_->stderr_path_.string()};
+        command.insert(command.end(), registration.arguments_.begin(),
+                       registration.arguments_.end());
+        session_->spawn(command, requested_launch_id);
         child.timer_ = self_->run_delayed(startup_timeout_, [this, requested_launch_id] {
             stop(requested_launch_id,
                  "subprocess startup timed out before the executor was ready");
@@ -643,23 +651,28 @@ bool TaskExecutorRegistry::has_subprocess_executor() const {
 TaskExecutorId TaskExecutorRegistry::add_subprocess(std::string subprocess_executable,
                                                     std::string scheduler_policy,
                                                     std::size_t scheduler_threads) {
-    if (subprocess_executable.empty()) {
+    return register_subprocess({std::move(subprocess_executable),
+                                std::move(scheduler_policy),
+                                scheduler_threads,
+                                {}});
+}
+
+TaskExecutorId
+TaskExecutorRegistry::register_subprocess(SubprocessRegistration registration) {
+    if (registration.executable_.empty()) {
         throw std::invalid_argument("subprocess executable must be non-empty");
     }
 
-    if (!core::is_scheduler_policy(scheduler_policy)) {
+    if (!core::is_scheduler_policy(registration.scheduler_policy_)) {
         throw std::invalid_argument(
             "subprocess scheduler policy must be sharing or stealing");
     }
-    if (scheduler_threads == 0) {
+    if (registration.scheduler_threads_ == 0) {
         throw std::invalid_argument("subprocess scheduler thread count must be positive");
     }
 
     const TaskExecutorId task_executor_id = next_task_executor_id_++;
-    registrations_.emplace(task_executor_id,
-                           SubprocessRegistration{std::move(subprocess_executable),
-                                                  std::move(scheduler_policy),
-                                                  scheduler_threads});
+    registrations_.emplace(task_executor_id, std::move(registration));
     return task_executor_id;
 }
 

@@ -10,7 +10,7 @@ int main() {
     const char* launch_rank = std::getenv("PMIX_RANK");
     const std::string rank = launch_rank ? launch_rank : "";
     miaow::TaskExecutorRegistry registry;
-    registry.add<miaow::DynamicBmiTaskExecutor>();
+    registry.add<miaow::DynamicBmiTaskExecutor>(miaow::DynamicBmiBackend::cpp, "unused");
     miaow::Runtime runtime(registry);
 
     // Construction on rank zero waits for a reply from the other process manager.

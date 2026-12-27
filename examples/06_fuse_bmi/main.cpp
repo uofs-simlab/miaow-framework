@@ -65,7 +65,8 @@ int main(int argc, char* argv[]) {
         // Register the bundled BMI executable; each parameter-set unit owns its child
         miaow::TaskExecutorRegistry registry;
         const miaow::TaskExecutorId bmi_subprocess =
-            registry.add_subprocess(miaow::bmi_subprocess_executable_path());
+            registry.add_bmi_subprocess(miaow::DynamicBmiBackend::fortran,
+                                        fuse_plugin_path);
 
         // Create the runtime with the registered task executor and options
         miaow::Runtime runtime(registry, runtime_options);
@@ -73,14 +74,10 @@ int main(int argc, char* argv[]) {
         // Prepare one unit and one complete model run per parameter set
         miaow::Job job;
         for (const std::string& config_file : config_files) {
-            caf::config_value::dictionary config;
-            config.insert("backend", "fortran");
-            config.insert("plugin_path", fuse_plugin_path);
-            config.insert("init_config", config_file);
             const miaow::SimulationUnitId unit =
                 job.add_unit(std::filesystem::path(config_file).stem().string(),
                              bmi_subprocess);
-            job.add_task(unit, "run", config);
+            job.add_task(unit, "run", config_file);
         }
         job.set_controller(std::make_unique<miaow::SingleTaskPerUnitController>());
 

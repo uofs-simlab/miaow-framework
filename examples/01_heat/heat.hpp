@@ -16,12 +16,6 @@
 namespace miaow::examples::heat {
 
 inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
-    // Select the model initialization file
-    caf::config_value::dictionary heat_config;
-    heat_config.insert(
-        "init_config",
-        std::filesystem::absolute("data/configs/config_400x400.txt").string());
-
     // Register the statically linked heat model and create the runtime
     const miaow::TaskExecutorId heat =
         registry.add<miaow::StaticBmiTaskExecutor<BmiHeat>>();
@@ -29,7 +23,8 @@ inline miaow::Job make_job(miaow::TaskExecutorRegistry& registry) {
     // Queue one complete model run on the heat unit
     miaow::Job job;
     const miaow::SimulationUnitId unit = job.add_unit("heat", heat);
-    job.add_task(unit, "run", heat_config);
+    job.add_task(unit, "run",
+                 std::filesystem::absolute("data/configs/config_400x400.txt").string());
 
     return job;
 }

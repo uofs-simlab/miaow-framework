@@ -132,6 +132,9 @@ A unit's ``TaskExecutorId`` selects an executor registered through ``TaskExecuto
    * - ``add_subprocess(executable)``
      - Executor registered by the child
      - Child process
+   * - ``add_bmi_subprocess(backend, plugin_path)``
+     - ``DynamicBmiTaskExecutor``
+     - Child process
 
 The child selects an executor from its own registry when it calls ``run_subprocess_worker()``. See :ref:`subprocess-execution`.
 
@@ -194,7 +197,9 @@ Use the running ``Job&`` supplied to the controller. Unit removal can be request
 - ``job.release_task_data(producer)`` releases one completed task's data and rejects new references to its output. Queued consumers that need the output fail before dispatch. Once the job removes a consumer from the queue and reserves its worker slot, that consumer retains access even while the process manager creates its unit or connects two ranks. The producer keeps the output until the last such consumer finishes or fails.
 - ``job.remove_unit(unit_id)`` closes the unit to new tasks and new references to its outputs. Consumers accepted before removal can still fetch those outputs, including consumers still queued when removal is requested. The job shuts the unit down after its own accepted tasks and all accepted consumers of its outputs have finished or failed.
 
-For a BMI ``cache_sequence`` task, the output is an integer program ID. Releasing the task data discards the stored output. The instructions in ``BmiTaskExecutor::cached_sequences_`` remain available until model finalization or executor destruction.
+When the simulation unit and job actor share a process, they share immutable BMI instructions directly. For a unit on another rank or in a subprocess, the job tracks programs marked with ``cache_on_first_use()`` separately for each unit. On first dispatch, ``Job::UnitBinding`` assigns an ID and the job sends it with the instructions and current inputs. The unit's ``BmiTaskExecutor`` retains the program after successful execution.
+
+The job confirms the ID when the unit reports success. Later dispatches to that unit send only the ID and current inputs. A failed first attempt leaves the instructions in the next request. Each unit handles one request at a time, so caching needs no registration task or additional dependency. Releasing task data leaves the program available. Finalization clears both mappings, and the job drops its mapping when the unit terminates.
 
 A controller can release the producer's data in the final consumer's completion callback.
 
@@ -204,7 +209,7 @@ A controller can release the producer's data in the final consumer's completion 
        job.release_task_data(producer);
    }
 
-For the producer task, ``release_task_data()`` clears ``Task::args_``, ``Task::dependencies_``, and ``Task::output_references_``, freeing their allocated storage. It also erases the job's collected output, if present. Finish reading borrowed task data before releasing it. Repeated release is harmless.
+For the producer task, ``release_task_data()`` clears ``Task::args_``, ``Task::dependencies_``, and ``Task::output_references_``. It also erases the job's collected output, if present, and resets ``Task::program_``. The instructions remain in memory until the last owner releases its reference. Finish reading borrowed task data before releasing it. Repeated release is harmless.
 
 The task ID continues to index the same entries. The following fields remain allocated:
 
@@ -264,7 +269,7 @@ Subprocess execution gives each unit a separate address space. Models that use p
 
 Subprocess execution requires ``MIAOW_USE_PMIX=ON`` and a launcher that supports dynamic jobs, termination, and exit notifications. Use ``prterun -n 1`` for one process that launches isolated units locally.
 
-On first dispatch of a unit registered with ``TaskExecutorRegistry::add_subprocess()``, the selected rank's ``process_manager_actor`` requests one child on its own node through ``PMIx_Spawn_nb``. The child has its own ``Runtime``, CAF actor system, and process manager. Its manager creates one ``SimulationUnit`` using the child's executor registry. Each child occupies a launcher slot in a separate PMIx namespace and has no shared process rank.
+On first dispatch of a unit registered with ``TaskExecutorRegistry::add_subprocess()`` or ``add_bmi_subprocess()``, the selected rank's ``process_manager_actor`` requests one child on its own node through ``PMIx_Spawn_nb``. The child has its own ``Runtime``, CAF actor system, and process manager. Its manager creates one ``SimulationUnit`` using the child's executor registry. Each child occupies a launcher slot in a separate PMIx namespace and has no shared process rank.
 
 By default, each child's CAF actor system uses one scheduler thread with the ``sharing`` policy, which sleeps while idle. To override those settings for the children created from a registration, use ``add_subprocess(executable, "stealing", 2)`` or supply another supported policy and positive thread count. The child's executor still executes its tasks serially.
 
