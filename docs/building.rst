@@ -317,8 +317,8 @@ Distributed execution and installation
    * - `miaow_distributed_model_coupling_2`_
      - `distributed_model_coupling.cpp`_
 
-       Couples two heat models with automatic placement. Passes null outputs between ranks and between isolated units on the same rank or different ranks.
-     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Each consumer receives the null value.
+       Couples two heat models with automatic placement. Passes null outputs between ranks and between isolated units on the same rank or different ranks. Executes the same cached BMI program twice on rank 1.
+     - The models run on ranks 0 and 1. All 150 temperatures and both model times match the single-process output. Each consumer receives the null value. The executor receives the instructions only on the first execution.
    * - `miaow_distributed_model_coupling_3`_
      - `distributed_model_coupling.cpp`_
 
@@ -405,7 +405,7 @@ The initialization and finalization failure cases use a custom exception in the 
    * - `miaow_bmi_cached_sequence`_
      - `bmi_task_dispatch.hpp`_
 
-       Caches and executes a sequence that writes a known temperature field from an input slice and reads selected indices from the C++ heat model.
+       Runs a cached BMI program twice in a subprocess with different input slices. The program writes a temperature field and reads selected indices from the C++ heat model.
      - The returned values match the written field in the supplied index order.
    * - `miaow_bmi_static_lifecycle`_
      - `bmi_task_dispatch.hpp`_

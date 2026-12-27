@@ -94,13 +94,15 @@ class BmiProgram {
     bool cache_on_first_use_{false};
 };
 
-/// Send the instructions once per subprocess model, on the first execution.
+/// Cache the instructions after the first successful execution when the simulation
+/// unit runs in a different process from the job actor. This has no effect when
+/// they share a process.
 inline BmiProgram cache_on_first_use(BmiProgram program) {
     program.cache_on_first_use_ = true;
     return program;
 }
 
-// CAF transports the same typed instructions to a subprocess.
+// CAF transports the same typed instructions across processes.
 template <class Inspector> bool inspect(Inspector& f, BmiProgram& program) {
     auto get = [&]() -> const auto& {
         return program.instructions();

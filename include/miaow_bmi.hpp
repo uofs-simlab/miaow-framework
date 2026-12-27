@@ -70,7 +70,7 @@ class BmiTaskExecutor : public TaskExecutor {
     std::unique_ptr<bmi_api::Bmi> model_;
     bool model_failed_{false};
 
-    // Subprocess programs belong to one initialized model.
+    // Cached programs belong to one initialized model.
     std::unordered_map<std::size_t, BmiProgram> cached_programs_;
 };
 

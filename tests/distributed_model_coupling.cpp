@@ -10,6 +10,14 @@
 class CouplingExecutor final : public miaow::TaskExecutor {
   public:
     caf::result<miaow::TaskResult> execute(const miaow::Task& task) override {
+        // The repeated program on rank 1 should arrive by ID after its first use.
+        if (task.program_) {
+            if (received_program_) {
+                return miaow::make_failed_task_result(
+                    "received the same BMI instructions twice");
+            }
+            received_program_ = true;
+        }
         if (task.operation_ != "produce" && task.operation_ != "consume") {
             return model_.execute(task);
         }
@@ -22,6 +30,7 @@ class CouplingExecutor final : public miaow::TaskExecutor {
 
   private:
     miaow::StaticBmiTaskExecutor<BmiHeat> model_;
+    bool received_program_{false};
 };
 
 int main(int argc, char* argv[]) {
@@ -95,7 +104,22 @@ int main(int argc, char* argv[]) {
                             check_null(coupling, coupling, 1, 0) &&
                             check_null(isolated_coupling, isolated_coupling, 0, 1) &&
                             check_null(isolated_coupling, isolated_coupling, 1, 1);
-        return passed ? 0 : 1;
+        if (!passed) {
+            return 1;
+        }
+
+        // Run on another rank without starting a subprocess.
+        miaow::Job job;
+        const miaow::SimulationUnitId unit = job.add_unit("remote", coupling, 1);
+        const miaow::TaskId initialized =
+            job.add_task(unit, "initialize",
+                         std::filesystem::absolute("data/configs/heat.txt").string());
+        const miaow::BmiProgram program = miaow::cache_on_first_use({miaow::BmiUpdate{}});
+        const miaow::TaskId first = job.add_task(unit, initialized, program);
+        const miaow::TaskId second = job.add_task(unit, first, program);
+        job.add_task(unit, second, "finalize");
+        miaow::JobHandle handle = runtime.submit_job(std::move(job));
+        return miaow::all_tasks_succeeded(handle.get()) ? 0 : 1;
     }
 
     // Start with isolated units before any job connects ranks 1 and 2.

@@ -116,7 +116,7 @@ A failed instruction stops execution. Earlier model changes remain applied, and 
 Caching a program
 ^^^^^^^^^^^^^^^^^
 
-In-process tasks share the instructions of a program automatically. For subprocess execution, ``cache_on_first_use()`` returns a ``BmiProgram`` that sends its instructions only on the first successful use per model. Calling the helper schedules no work. For example, to reuse the program above with successive temperature fields, replace the submission with the following loop.
+When the simulation unit and job actor share a process, they share the program’s immutable instructions directly. Otherwise, ``cache_on_first_use()`` allows the executor to retain the instructions after the first successful execution, with subsequent executions transmitting only the program ID and inputs. Calling the helper schedules no work. For example, to reuse the program above with successive temperature fields, replace the submission with the following loop.
 
 .. code-block:: cpp
 
@@ -130,7 +130,7 @@ In-process tasks share the instructions of a program automatically. For subproce
            miaow::output_of(forcing));  // Input 0 for this call
    }
 
-Each execution reads its own inputs, updates the model, and produces a fresh output. Reuse the returned program or a copy. Independently constructed programs have distinct identities, even when their instructions are identical. Finalization clears the cache. A plain program sends its instructions with each subprocess request.
+Each execution reads its own inputs, updates the model, and produces a fresh output. Reuse the returned program or a copy. Independently constructed programs have distinct identities, even when their instructions are identical. Finalization clears the cache. A plain program sends its instructions with each request across a process boundary.
 
 Dynamic BMI plugin
 ------------------
