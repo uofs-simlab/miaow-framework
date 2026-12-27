@@ -227,6 +227,15 @@ struct TaskResult {
                std::vector<std::string> artifact_paths = {})
         : record_{status, std::move(message), std::move(artifact_paths)},
           output_(std::move(output)) {}
+
+  private:
+    friend class SimulationUnit;
+    friend class Job;
+
+    // Only local replies share the job's steady clock. These times are deliberately
+    // omitted from the CAF wire format.
+    std::chrono::steady_clock::time_point execution_start_{};
+    std::chrono::steady_clock::time_point execution_end_{};
 };
 
 /**
@@ -256,6 +265,12 @@ struct TaskTiming {
 
     /// First terminal result offset; -1 if the task has not finished
     std::int64_t completion_offset_ns_{-1};
+
+    /// Entry to the synchronous in-process executor call, or -1 if unavailable.
+    std::int64_t execution_start_offset_ns_{-1};
+
+    /// Return from the same executor call, or -1 if unavailable.
+    std::int64_t execution_end_offset_ns_{-1};
 };
 
 /**
@@ -1093,10 +1108,11 @@ template <class Inspector> bool inspect(Inspector& inspector, TaskResult& task_r
  * @return true when all fields were inspected successfully.
  */
 template <class Inspector> bool inspect(Inspector& inspector, TaskTiming& timing) {
-    return inspector.object(timing).fields(inspector.field("dispatch_offset_ns",
-                                                           timing.dispatch_offset_ns_),
-                                           inspector.field("completion_offset_ns",
-                                                           timing.completion_offset_ns_));
+    return inspector.object(timing).fields(
+        inspector.field("dispatch_offset_ns", timing.dispatch_offset_ns_),
+        inspector.field("completion_offset_ns", timing.completion_offset_ns_),
+        inspector.field("execution_start_offset_ns", timing.execution_start_offset_ns_),
+        inspector.field("execution_end_offset_ns", timing.execution_end_offset_ns_));
 }
 
 /**

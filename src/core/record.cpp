@@ -97,20 +97,21 @@ void Job::write_job_record(const JobRecord& record) const {
                << nlohmann::ordered_json(operations[index]).dump();
     }
     output << "],\n    \"columns\": [\"task_id\", \"unit_id\", \"operation_id\", "
-              "\"status\", \"dispatch_offset_ns\", \"completion_offset_ns\"],"
+              "\"status\", \"dispatch_offset_ns\", \"completion_offset_ns\", "
+              "\"execution_start_offset_ns\", \"execution_end_offset_ns\"],"
               "\n    \"tasks\": [";
+    const auto offset = [](std::int64_t ns) {
+        return ns < 0 ? nlohmann::ordered_json(nullptr) : nlohmann::ordered_json(ns);
+    };
     for (std::size_t index = 0; index < tasks_.size(); ++index) {
         const Task& task = tasks_[index];
         const TaskTiming& timing = record.task_timings_[index];
         const auto row = nlohmann::ordered_json::array(
             {index, task.unit_id_, operation_ids.at(task.operation_),
              task_status_to_string(record.task_records_[index]->status_),
-             timing.dispatch_offset_ns_ >= 0
-                 ? nlohmann::ordered_json(timing.dispatch_offset_ns_)
-                 : nullptr,
-             timing.completion_offset_ns_ >= 0
-                 ? nlohmann::ordered_json(timing.completion_offset_ns_)
-                 : nullptr});
+             offset(timing.dispatch_offset_ns_), offset(timing.completion_offset_ns_),
+             offset(timing.execution_start_offset_ns_),
+             offset(timing.execution_end_offset_ns_)});
         output << (index == 0 ? "\n" : ",\n") << row.dump();
     }
     output << "\n    ]\n  }\n}\n";

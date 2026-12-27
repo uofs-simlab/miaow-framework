@@ -152,10 +152,16 @@ void Job::record_task(std::size_t task_index, TaskResult task_result) {
             }
         }
     }
-    task_timings_[task_index].completion_offset_ns_ =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now() - job_start_time_)
+    TaskTiming& timing = task_timings_[task_index];
+    const auto offset = [this](std::chrono::steady_clock::time_point time) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(time - job_start_time_)
             .count();
+    };
+    timing.completion_offset_ns_ = offset(std::chrono::steady_clock::now());
+    if (task_result.execution_end_ != std::chrono::steady_clock::time_point{}) {
+        timing.execution_start_offset_ns_ = offset(task_result.execution_start_);
+        timing.execution_end_offset_ns_ = offset(task_result.execution_end_);
+    }
     if (tasks_[task_index].deliver_output_to_job_) {
         collected_outputs_.emplace(task_index, std::move(task_result.output_));
     }
@@ -642,7 +648,18 @@ caf::behavior SimulationUnit::make_behavior() {
                             .delay(task_request_timeout_)
                             .send(job_actor);
                 }
-                return task_executor_->execute(task);
+                const auto start = std::chrono::steady_clock::now();
+                caf::result<TaskResult> result = task_executor_->execute(task);
+                const auto end = std::chrono::steady_clock::now();
+
+                // A delegated response can arrive long after execute() returns.
+                // Only an immediate result measures the work of this task.
+                if (caf::message* message = caf::get_if<caf::message>(&result)) {
+                    TaskResult& reply = message->get_mutable_as<TaskResult>(0);
+                    reply.execution_start_ = start;
+                    reply.execution_end_ = end;
+                }
+                return result;
             } catch (const std::exception& exception) {
                 return make_failed_task_result(exception.what());
             } catch (...) {

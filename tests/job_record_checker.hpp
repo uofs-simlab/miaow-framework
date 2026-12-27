@@ -29,7 +29,9 @@ inline nlohmann::json check_job_record(const miaow::JobRecord& record,
                                            "operation_id",
                                            "status",
                                            "dispatch_offset_ns",
-                                           "completion_offset_ns"};
+                                           "completion_offset_ns",
+                                           "execution_start_offset_ns",
+                                           "execution_end_offset_ns"};
     BOOST_TEST(profile.at("columns") == columns);
     BOOST_REQUIRE(profile.at("tasks").is_array());
     BOOST_REQUIRE_EQUAL(profile.at("tasks").size(), record.task_records_.size());

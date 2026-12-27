@@ -167,7 +167,7 @@ The task ID continues to index the same entries. The following fields remain all
 
 - ``Task::unit_id_``, ``Task::operation_``, and ``Task::task_output_dir_`` identify the operation and its output directory.
 - ``TaskRecord::status_``, ``TaskRecord::message_``, and ``TaskRecord::artifact_paths_`` retain the completion record. Dependencies that require only successful completion remain valid.
-- ``TaskTiming::dispatch_offset_ns_`` and ``TaskTiming::completion_offset_ns_`` retain the timing.
+- ``TaskTiming`` retains the dispatch, execution, and completion offsets.
 
 Job lifecycle
 ^^^^^^^^^^^^^
@@ -336,9 +336,11 @@ Indexed task records
 Task timing
 ^^^^^^^^^^^
 
-``TaskTiming`` stores dispatch and first terminal-result offsets from job start in signed 64-bit nanoseconds, using ``std::chrono::steady_clock``. Timing collection is always enabled. ``Job::timing(task_id)`` returns a ``TaskTiming`` value; ``JobRecord::task_timings_`` indexes timings by task ID. An offset of ``-1`` denotes an event that has not occurred. Nanoseconds specify storage units, not measurement accuracy.
+``TaskTiming`` stores dispatch, execution start, execution end, and first terminal-result offsets from job start in signed 64-bit nanoseconds, using ``std::chrono::steady_clock``. Timing collection is always enabled. ``Job::timing(task_id)`` returns a ``TaskTiming`` value; ``JobRecord::task_timings_`` indexes timings by task ID. An offset of ``-1`` denotes an event that has not occurred. Nanoseconds specify storage units, not measurement accuracy.
 
 Subtract dispatch from completion only when both offsets are available. This duration includes scheduling, communication, and subprocess startup or cleanup before the result is recorded. A task that fails before dispatch has a completion offset but no duration. A timeout can be recorded before an in-process worker finishes cleanup; that worker continues to occupy capacity until termination.
+
+For a synchronous in-process executor that returns a ``TaskResult``, ``execution_start_offset_ns`` and ``execution_end_offset_ns`` bracket the call to ``TaskExecutor::execute()``. The difference measures elapsed time, including any pauses during the call. The time before entry includes scheduling and input retrieval. The time after return includes output handling and delivery of the result. Execution offsets are unavailable for deferred replies, calls in another process, or tasks recorded without an immediate executor result.
 
 The profile exports offsets as integer nanoseconds, with JSON ``null`` for unavailable events. Overall job runtime is reported in seconds and includes initialization, execution, unit cleanup, and controller finalization. Its measurement ends before file export.
 
@@ -357,7 +359,7 @@ The record contains the job ID, the library version, a summary of task counts an
 
 ``miaow::to_json()`` in ``miaow_io.hpp`` converts a ``caf::config_value`` to ``nlohmann::json``. Lists and dictionaries become JSON arrays and objects. Durations become strings of signed nanoseconds followed by ``ns``; URIs become strings.
 
-``profile.units`` lists each unit's ID, label, and executor ID, including removed units. ``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, and completion offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
+``profile.units`` lists each unit's ID, label, and executor ID, including removed units. ``profile.operations`` lists distinct operation names in first-occurrence order. ``profile.columns`` names the fields in each ``profile.tasks`` row: task ID, unit ID, operation ID, status, dispatch offset, completion offset, execution start offset, and execution end offset. Rows follow task-ID order. Jobs with no tasks retain the column schema and any declared units.
 
 Each completed record includes ``miaow_version``, captured when the library is built. This uses Git's description relative to a reachable version tag, such as ``v0.3.0-5-gabc1234-dirty``: the tag, number of additional commits, abbreviated commit hash, and ``-dirty`` for tracked edits. An exact clean tag reports only the tag; a history without a matching tag reports an abbreviated hash.
 
