@@ -65,7 +65,7 @@ inline miaow::Job make_job(miaow::TaskExecutorId heat, const nlohmann::json& con
 
     // Declare the two model units
     miaow::Job job;
-    job.set_controller(std::make_unique<CouplingController>());
+    job.set_controller<CouplingController>();
     const miaow::UnitHandle source = job.add_unit(unit_labels[0], heat, source_rank);
     const miaow::UnitHandle receiver = job.add_unit(unit_labels[1], heat, receiver_rank);
 
