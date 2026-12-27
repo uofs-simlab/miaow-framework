@@ -82,7 +82,7 @@ static std::string allocate_run_directory(const RuntimeOptions& runtime_options)
         !std::filesystem::create_directory(run_directory_path(runtime_options, run_id))) {
         ++run_id;
     }
-    return run_directory_path(runtime_options, run_id).string();
+    return std::filesystem::absolute(run_directory_path(runtime_options, run_id)).string();
 }
 
 // Initialize CAF global meta objects exactly once in a thread-safe way
@@ -143,10 +143,27 @@ void Runtime::start_actor_system() try {
     }
     actor_system_ = std::make_shared<caf::actor_system>(*actor_system_config_);
 
+    // Children connect back to this one Runtime-local actor through the middleman
+    std::uint16_t subprocess_registration_port = 0;
+    if (needs_subprocess_listener) {
+        subprocess_registration_actor_ = actor_system_->spawn<caf::hidden>(
+            caf::actor_from_state<core::SubprocessRegistration>);
+        const caf::expected<std::uint16_t> port =
+            actor_system_->middleman().publish(subprocess_registration_actor_, 0,
+                                               core::subprocess_registration_host);
+        if (!port) {
+            throw std::runtime_error("failed to publish subprocess registration actor: " +
+                                     caf::to_string(port.error()));
+        }
+        subprocess_registration_port = *port;
+    }
+
     // The manager outlives the jobs counted by await_all_actors_done().
     process_manager_actor_ =
         actor_system_->spawn<caf::hidden>(caf::actor_from_state<core::ProcessManager>,
-                                          session_.get());
+                                          session_.get(), task_executor_registry_,
+                                          runtime_options_, subprocess_registration_actor_,
+                                          subprocess_registration_port);
     if (process_count() > 1) {
         connect();
         if (!is_coordinator()) {
@@ -154,30 +171,10 @@ void Runtime::start_actor_system() try {
         }
     }
 
-    // Children connect back to this one Runtime-local actor through the middleman
-    caf::actor subprocess_registration_actor;
-    std::uint16_t subprocess_registration_port = 0;
-    if (needs_subprocess_listener) {
-        subprocess_registration_actor =
-            actor_system_->spawn(caf::actor_from_state<core::SubprocessRegistration>);
-        const caf::expected<std::uint16_t> port =
-            actor_system_->middleman().publish(subprocess_registration_actor, 0,
-                                               core::subprocess_registration_host);
-        if (!port) {
-            // Stop the registration actor before actor-system destruction
-            caf::anon_send_exit(subprocess_registration_actor,
-                                caf::exit_reason::user_shutdown);
-            throw std::runtime_error("failed to publish subprocess registration actor: " +
-                                     caf::to_string(port.error()));
-        }
-        subprocess_registration_port = *port;
-    }
-
     // Spawn the shared orchestrator for job and workflow submission and completion
     orchestrator_actor_ =
         actor_system_->spawn(caf::actor_from_state<core::Orchestrator>, runtime_options_,
-                             run_directory_, task_executor_registry_,
-                             subprocess_registration_actor, subprocess_registration_port,
+                             run_directory_, process_manager_actor_, process_count() > 1,
                              &next_job_id_, &pending_results_mutex_, &pending_jobs_,
                              &pending_workflows_);
 } catch (const std::exception& exception) {
@@ -187,6 +184,7 @@ void Runtime::start_actor_system() try {
         caf::anon_send_exit(process_manager_actor_, caf::exit_reason::user_shutdown);
         self->wait_for(process_manager_actor_);
     }
+    caf::anon_send_exit(subprocess_registration_actor_, caf::exit_reason::user_shutdown);
     // Peers may be waiting in the PMIx collective even before CAF registration.
     if (process_count() > 1) {
         core::PmixSession::abort(exception.what());
@@ -214,7 +212,7 @@ Runtime::~Runtime() {
     }
 
     if (orchestrator_actor_) {
-        // Runtime -> orchestrator_actor: stop workflows, jobs, and child registration
+        // Runtime -> orchestrator_actor: stop workflows and jobs
         caf::anon_mail(core::shutdown_atom_v).urgent().send(orchestrator_actor_);
     }
 
@@ -228,6 +226,7 @@ Runtime::~Runtime() {
         caf::scoped_actor self{*actor_system_};
         self->wait_for(process_manager_actor_);
     }
+    caf::anon_send_exit(subprocess_registration_actor_, caf::exit_reason::user_shutdown);
     process_manager_actor_ = {};
     actor_system_.reset();
     if (!run_directory_.empty()) {
@@ -373,8 +372,8 @@ void Job::release_task_data(TaskId task_id) {
     collected_outputs_.erase(task_id);
     task_data_released_[task_id] = true;
 
-    // Queued consumers fail on the next scheduling pass. Dispatched consumers may
-    // still be fetching, so their producer must keep its snapshot until they finish.
+    // Queued consumers fail on the next scheduling pass. Consumers with a reserved
+    // slot may still need the snapshot while their unit or connection is being created.
     if (unfinished_output_references_.contains(task_id)) {
         needs_dependency_failure_check_ = true;
     } else {
@@ -421,7 +420,8 @@ void Job::set_controller(std::unique_ptr<JobController> controller) {
 }
 
 // Prepare unit state without constructing an executor or starting an actor
-SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_id) {
+SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_id,
+                               std::optional<ProcessRank> rank) {
     if (feature_id.empty()) {
         throw std::invalid_argument("unit feature_id must not be empty");
     }
@@ -436,7 +436,7 @@ SimulationUnitId Job::add_unit(std::string feature_id, TaskExecutorId executor_i
     }
     const SimulationUnitId unit_id = static_cast<SimulationUnitId>(units_.size());
     units_.emplace_back(
-        UnitBinding{std::move(feature_id), executor_id, caf::actor{}, std::nullopt});
+        UnitBinding{std::move(feature_id), executor_id, rank, caf::actor{}, std::nullopt});
     return unit_id;
 }
 

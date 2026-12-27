@@ -28,12 +28,16 @@ flowchart TB
         GC["WorkflowController"]
         C["JobController"]
         E["TaskExecutor"]
+        subgraph M["process_manager_actor"]
+            MS["ProcessManager"]
+        end
         P["SubprocessState"]
         subgraph Reg["subprocess_registration_actor"]
             RS["SubprocessRegistration"]
         end
 
         R -->|spawns| O
+        R -->|spawns| M
         R -->|spawns and publishes| Reg
         O -->|spawns| F
         O -->|spawns| G
@@ -43,7 +47,9 @@ flowchart TB
         F -. submits child workflow .-> G
         G -. submits child job .-> J
         J -->|owns| C
-        J -->|spawns for first task| U
+        J -. requests unit .-> M
+        M -->|spawns| U
+        J -. sends tasks .-> U
         U -->|owns| E
         U -->|owns| P
     end
@@ -61,8 +67,8 @@ flowchart TB
 
     classDef actor fill:#edf2f6,stroke:#4a657d,stroke-width:2px,rx:12px,ry:12px
     classDef object fill:#ffffff,stroke:#4a657d,stroke-width:1px
-    class O,F,G,J,U,Reg,W actor
-    class R,OS,FS,GS,JS,US,FC,GC,C,E,P,RS,WS,H object
+    class O,F,G,J,U,M,Reg,W actor
+    class R,OS,FS,GS,JS,US,FC,GC,C,E,P,MS,RS,WS,H object
     style Reg font-size:14px
     style Parent fill:transparent,stroke:#cbd5e1
     style Child fill:transparent,stroke:#cbd5e1
