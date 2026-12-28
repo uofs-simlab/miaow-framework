@@ -681,32 +681,32 @@ int run_subprocess_worker(int argc, char* argv[], const TaskExecutorRegistry& re
  */
 struct RuntimeOptions {
     /// Default maximum occupied task slots for jobs without an explicit limit
-    std::size_t max_workers() const {
-        return max_workers_;
+    std::size_t max_active_tasks_per_job() const {
+        return max_active_tasks_per_job_;
     }
 
     /// Set the positive default limit on occupied task slots per job
-    /// @throws std::invalid_argument if workers is zero.
-    void set_max_workers(std::size_t workers) {
-        if (workers == 0) {
-            throw std::invalid_argument("max_workers must be positive");
+    /// @throws std::invalid_argument if limit is zero.
+    void set_max_active_tasks_per_job(std::size_t limit) {
+        if (limit == 0) {
+            throw std::invalid_argument("max_active_tasks_per_job must be positive");
         }
-        max_workers_ = workers;
+        max_active_tasks_per_job_ = limit;
     }
 
     /// Maximum occupied task slots across all jobs, if configured.
-    std::optional<std::size_t> max_total_workers() const {
-        return max_total_workers_;
+    std::optional<std::size_t> max_total_active_tasks() const {
+        return max_total_active_tasks_;
     }
 
     /// Set a shared limit across jobs. Each job also has its own limit.
     /// Pass std::nullopt to disable the shared limit.
-    /// @throws std::invalid_argument if workers is zero.
-    void set_max_total_workers(std::optional<std::size_t> workers) {
-        if (workers && *workers == 0) {
-            throw std::invalid_argument("max_total_workers must be positive");
+    /// @throws std::invalid_argument if limit is zero.
+    void set_max_total_active_tasks(std::optional<std::size_t> limit) {
+        if (limit && *limit == 0) {
+            throw std::invalid_argument("max_total_active_tasks must be positive");
         }
-        max_total_workers_ = workers;
+        max_total_active_tasks_ = limit;
     }
 
     /// Parent CAF scheduler thread override. An empty value uses CAF's default.
@@ -737,15 +737,15 @@ struct RuntimeOptions {
 
     /**
      * @brief Construct runtime options.
-     * @param workers Positive default maximum occupied task slots per job.
+     * @param max_active_tasks_per_job Positive default limit on active tasks per job.
      * @param task_timeout Task-response timeout; terminates only subprocess tasks.
      * @param job_timeout Timeout that fails unfinished tasks and requests unit shutdown.
      * @param output_root Root directory for runtime-managed output folders.
      *                   Empty string (default) disables all file output.
      * @param subprocess_shutdown_grace_period Time allowed for orderly child shutdown.
-     * @throws std::invalid_argument if workers is zero.
+     * @throws std::invalid_argument if max_active_tasks_per_job is zero.
      */
-    RuntimeOptions(std::size_t workers = 1,
+    RuntimeOptions(std::size_t max_active_tasks_per_job = 1,
                    std::chrono::milliseconds task_timeout = std::chrono::minutes(1),
                    std::chrono::milliseconds job_timeout = std::chrono::minutes(5),
                    std::string output_root = "",
@@ -754,12 +754,12 @@ struct RuntimeOptions {
         : task_request_timeout_(task_timeout), job_request_timeout_(job_timeout),
           output_root_(std::move(output_root)),
           subprocess_shutdown_grace_period_(subprocess_shutdown_grace_period) {
-        set_max_workers(workers);
+        set_max_active_tasks_per_job(max_active_tasks_per_job);
     }
 
   private:
-    std::size_t max_workers_{1};
-    std::optional<std::size_t> max_total_workers_;
+    std::size_t max_active_tasks_per_job_{1};
+    std::optional<std::size_t> max_total_active_tasks_;
 };
 
 /**
@@ -880,18 +880,18 @@ class Job {
     /// Maximum occupied task slots, including timed-out native calls still running.
     /// An unset limit reads as one before submission and takes the runtime default on
     /// submission.
-    std::size_t max_workers() const {
-        return max_workers_.value_or(1);
+    std::size_t max_active_tasks() const {
+        return max_active_tasks_.value_or(1);
     }
 
     /// Set this job's limit on occupied task slots.
-    /// @throws std::invalid_argument if workers is zero.
-    void set_max_workers(std::size_t workers) {
+    /// @throws std::invalid_argument if limit is zero.
+    void set_max_active_tasks(std::size_t limit) {
         require_setup();
-        if (workers == 0) {
-            throw std::invalid_argument("max_workers must be positive");
+        if (limit == 0) {
+            throw std::invalid_argument("max_active_tasks must be positive");
         }
-        max_workers_ = workers;
+        max_active_tasks_ = limit;
     }
 
     /// Prepare a unit under a feature label unique among units accepting new work.
@@ -994,7 +994,7 @@ class Job {
     void complete_task(std::size_t unit_index, std::size_t task_index,
                        TaskResult task_result,
                        std::optional<std::size_t> new_program_id = std::nullopt);
-    void return_worker_slot();
+    void return_task_slot();
     void dispatch_tasks();
     void prepare_inputs(std::size_t task_index);
     void send_task(std::size_t task_index);
@@ -1012,7 +1012,7 @@ class Job {
     RuntimeOptions runtime_options_;
 
     // A job without an explicit limit inherits the runtime default at submission
-    std::optional<std::size_t> max_workers_;
+    std::optional<std::size_t> max_active_tasks_;
 
     // Controller configured before submission and retained for this job
     // The task generation policy determines when the job actor calls callback()
@@ -1069,10 +1069,10 @@ class Job {
     caf::actor orchestrator_actor_;
 
     // At most one request awaits a grant, even when multiple tasks are running.
-    bool worker_slot_requested_{false};
+    bool task_slot_requested_{false};
 
     // The received grant is available until one task uses it or the job returns it.
-    bool worker_slot_granted_{false};
+    bool task_slot_granted_{false};
 
     std::vector<UnitFailure> pending_unit_failures_;
 

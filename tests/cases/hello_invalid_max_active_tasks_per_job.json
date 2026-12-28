@@ -1,0 +1,6 @@
+{
+  "exit_code": 1,
+  "max_active_tasks_per_job": 0,
+  "error": "Error: --max_active_tasks_per_job requires a positive integer",
+  "input": {}
+}

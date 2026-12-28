@@ -69,18 +69,18 @@ void parse_runtime_cli_options(int argc, char* argv[], RuntimeOptions& runtime_o
     while (index < argc) {
         const std::string_view option_name = argv[index];
 
-        if (option_name == "--max_workers") {
+        if (option_name == "--max_active_tasks_per_job") {
             const std::string_view option_value =
                 read_option_value(argc, argv, index, option_name);
-            runtime_options.set_max_workers(
+            runtime_options.set_max_active_tasks_per_job(
                 parse_positive_integer_option(option_value, option_name));
             continue;
         }
 
-        if (option_name == "--max_total_workers") {
+        if (option_name == "--max_total_active_tasks") {
             const std::string_view option_value =
                 read_option_value(argc, argv, index, option_name);
-            runtime_options.set_max_total_workers(
+            runtime_options.set_max_total_active_tasks(
                 parse_positive_integer_option(option_value, option_name));
             continue;
         }

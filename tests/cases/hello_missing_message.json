@@ -1,6 +1,6 @@
 {
   "exit_code": 1,
-  "max_workers": 1,
+  "max_active_tasks_per_job": 1,
   "input": {"tasks": [{}, {"message": "recovered"}]},
   "tasks": [
     {"status": "failed", "message": "missing message"},

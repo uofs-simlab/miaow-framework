@@ -47,8 +47,8 @@ struct JobRecordChecker {
         try {
             miaow::RuntimeOptions options;
             std::vector<std::string> runtime_options{
-                "--max_workers",
-                test_case.value("max_workers", nlohmann::json(2)).dump(),
+                "--max_active_tasks_per_job",
+                test_case.value("max_active_tasks_per_job", nlohmann::json(2)).dump(),
                 "--task_request_timeout",
                 test_case.value("task_request_timeout", nlohmann::json(10)).dump(),
                 "--job_request_timeout",
@@ -359,8 +359,8 @@ BOOST_FIXTURE_TEST_CASE(bmi_cached_sequence, JobRecordChecker) {
 
 BOOST_FIXTURE_TEST_CASE(simulation_unit_task_dependencies, JobRecordChecker) {
     BOOST_REQUIRE_EQUAL(record.task_records_.size(), 11);
-    const std::size_t max_workers = test_case.at("max_workers");
-    const bool concurrent = max_workers > 1;
+    const std::size_t max_active_tasks_per_job = test_case.at("max_active_tasks_per_job");
+    const bool concurrent = max_active_tasks_per_job > 1;
     const std::array<std::int64_t, 11> expected =
         concurrent ? std::array<std::int64_t, 11>{1, 10, 3, 2, 13, 0, 0, 0, 1, 4, 17}
                    : std::array<std::int64_t, 11>{1, 10, 2, 3, 12, 0, 0, 0, 1, 4, 16};
@@ -609,12 +609,13 @@ BOOST_FIXTURE_TEST_CASE(controller, JobRecordChecker) {
 }
 
 BOOST_FIXTURE_TEST_CASE(expected_failure, JobRecordChecker) {
-    // Exercise C++ worker-limit validation alongside the CLI rejection
-    if (test_case.contains("max_workers") && test_case.at("max_workers") == 0) {
+    // Exercise C++ task limit validation alongside the CLI rejection
+    if (test_case.contains("max_active_tasks_per_job") &&
+        test_case.at("max_active_tasks_per_job") == 0) {
         BOOST_CHECK_THROW(miaow::RuntimeOptions{0}, std::invalid_argument);
         miaow::RuntimeOptions options{2};
-        BOOST_CHECK_THROW(options.set_max_workers(0), std::invalid_argument);
-        BOOST_TEST(options.max_workers() == 2);
+        BOOST_CHECK_THROW(options.set_max_active_tasks_per_job(0), std::invalid_argument);
+        BOOST_TEST(options.max_active_tasks_per_job() == 2);
     }
     if (!test_case.contains("tasks")) {
         BOOST_TEST(!std::filesystem::exists(record_path));

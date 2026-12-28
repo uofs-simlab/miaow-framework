@@ -9,9 +9,9 @@
 
 int main(int argc, char* argv[]) {
     try {
-        // Share one slot by default; --max_total_workers 2 allows the jobs to overlap
+        // Share one slot by default; --max_total_active_tasks 2 allows the jobs to overlap
         miaow::RuntimeOptions options{1};
-        options.set_max_total_workers(1);
+        options.set_max_total_active_tasks(1);
         miaow::parse_runtime_cli_options(argc, argv, options);
 
         // Give each unit its own executor with a common origin for elapsed times

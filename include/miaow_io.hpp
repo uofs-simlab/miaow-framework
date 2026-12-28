@@ -47,8 +47,8 @@ bool ensure_expected_run_dir(const std::string& expected_run_dir);
  *
  * These arguments override the default `RuntimeOptions` values. The following
  * arguments are recognized:
- * - `--max_workers <count>`
- * - `--max_total_workers <count>`
+ * - `--max_active_tasks_per_job <count>`
+ * - `--max_total_active_tasks <count>`
  * - `--caf_scheduler_threads <count>`
  * - `--caf_scheduler_policy <sharing|stealing>`
  * - `--task_request_timeout <seconds>`

@@ -10,7 +10,7 @@ Examples demonstrate MIAOW features and model integrations. The default examples
    cd ../01_heat
    ./miaow_heat
    cd ../03_dynamic_bmi
-   prterun -n 1 ./miaow_dynamic_bmi --output_root ./output --max_workers 2
+   prterun -n 1 ./miaow_dynamic_bmi --output_root ./output --max_active_tasks_per_job 2
    cd ../04_workflow
    ./miaow_workflow
    cd ../07_job_controller
@@ -18,7 +18,7 @@ Examples demonstrate MIAOW features and model integrations. The default examples
    cd ../09_bmi_operations
    ./miaow_bmi_operations
    cd ../10_model_coupling
-   ./miaow_model_coupling --max_workers 2
+   ./miaow_model_coupling --max_active_tasks_per_job 2
 
 Default examples
 ----------------
@@ -50,8 +50,8 @@ The hello, dynamic BMI, job-controller, and model-coupling examples accept an op
 
 For example, a job controller config containing ``{"maximum_iterations": 1}`` reports non-convergence after the first iteration. Run it with ``./miaow_job_controller --config <file.json>`` from the example directory. Plugin and model configuration paths are also resolved from the example's working directory.
 
-Shared worker limit
-^^^^^^^^^^^^^^^^^^^
+Shared limit on active tasks
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 From ``examples/00_hello``, the greeting example runs the bundled ``data/configs/shared_workers.json`` workload by default:
 
@@ -59,7 +59,7 @@ From ``examples/00_hello``, the greeting example runs the bundled ``data/configs
 
    ./miaow_hello
 
-Both jobs are submitted before the driver waits for either result. Each job can use up to two task slots, and both jobs combined can use up to two. Once the shorter job finishes, the remaining job can use both slots. Override these limits with ``--max_workers`` and ``--max_total_workers``.
+Both jobs are submitted before the driver waits for either result. Each job can use up to two task slots, and both jobs combined can use up to two. Once the shorter job finishes, the remaining job can use both slots. Override these limits with ``--max_active_tasks_per_job`` and ``--max_total_active_tasks``.
 
 Use ``--config`` to supply a workload with either one configuration object or an array with one object per job.
 
@@ -74,7 +74,7 @@ Build and run the workflow example with one shared task slot, then two to see ov
    cmake --build build --target miaow_workflow
    cd examples/04_workflow
    ./miaow_workflow
-   ./miaow_workflow --max_total_workers 2
+   ./miaow_workflow --max_total_active_tasks 2
 
 Additional examples
 -------------------
@@ -98,7 +98,7 @@ To run up to six model evaluations concurrently, use these commands from the rep
        -DMIAOW_FUSE_FETCH_DATA=ON
    cmake --build build --target miaow_fuse_bmi
    cd examples/06_fuse_bmi
-   prterun -n 1 ./miaow_fuse_bmi --max_workers 6 --task_request_timeout 900 --job_request_timeout 14400
+   prterun -n 1 ./miaow_fuse_bmi --max_active_tasks_per_job 6 --task_request_timeout 900 --job_request_timeout 14400
 
 The following example-specific flags control the FUSE model and data paths:
 
@@ -166,10 +166,10 @@ Examples accept the following runtime command-line options where applicable. The
    * - Option
      - Runtime default
      - Description
-   * - ``--max_workers``
+   * - ``--max_active_tasks_per_job``
      - ``1``
      - Maximum occupied task slots per job; unit count is independent of this limit. Timed-out native calls retain their slots until they return.
-   * - ``--max_total_workers``
+   * - ``--max_total_active_tasks``
      - Disabled
      - Maximum occupied task slots across all jobs sharing the runtime.
    * - ``--caf_scheduler_threads``

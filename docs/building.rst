@@ -211,7 +211,7 @@ Examples exercise invalid inputs, deadlines, failed tasks, and recovery.
    * - `miaow_example_00_hello_missing_message`_
      - `00_hello/hello.hpp`_
 
-       Submits a task without a message followed by a valid greeting, using one worker slot.
+       Submits a task without a message followed by a valid greeting, using one task slot.
      - With one concurrent task slot, an operation without a message fails; the following unit's operation succeeds with message ``recovered``
    * - `miaow_example_00_hello_unknown_executor`_
      - `00_hello/hello.hpp`_
@@ -241,13 +241,13 @@ Examples exercise invalid inputs, deadlines, failed tasks, and recovery.
    * - `miaow_example_00_hello_job_timeout`_
      - `00_hello/hello.hpp`_
 
-       Queues two 2.5-second greetings with one worker slot and a 1-second job deadline.
+       Queues two 2.5-second greetings with one task slot and a 1-second job deadline.
      - A 1-second job timeout marks the active 2.5-second task and a queued task failed; the queued record retains its target, has no dispatch offset, and has a zero run time
-   * - `miaow_example_00_hello_invalid_max_workers`_
+   * - `miaow_example_00_hello_invalid_max_active_tasks_per_job`_
      - `00_hello/hello.hpp`_
 
-       Passes ``--max_workers 0`` to the greeting example.
-     - ``--max_workers 0`` reports ``requires a positive integer``; no job record is saved
+       Passes ``--max_active_tasks_per_job 0`` to the greeting example.
+     - ``--max_active_tasks_per_job 0`` reports ``requires a positive integer``; no job record is saved
    * - `miaow_example_00_hello_invalid_task_timeout`_
      - `00_hello/hello.hpp`_
 
@@ -332,7 +332,7 @@ Distributed execution and installation
    * - `miaow_example_06_fuse_bmi`_
      - `06_fuse_bmi/main.cpp`_
 
-       Runs the optional FUSE example with one generated parameter set and one worker slot.
+       Runs the optional FUSE example with one generated parameter set and one task slot.
      - The Fortran BMI subprocess completes the model run successfully.
 
 Workflow checker
@@ -456,7 +456,7 @@ The initialization and finalization failure cases use a custom exception in the 
      - `bmi_task_dispatch.hpp`_
 
        Submits two successive runs per unit across five BMI execution paths.
-     - With three worker slots, each of the five units completes two successful runs of 40 updates.
+     - With three task slots, each of the five units completes two successful runs of 40 updates.
 
 
 Simulation unit lifecycle driver
@@ -477,43 +477,43 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
    * - `miaow_simulation_unit_removal_with_queued_work`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Runs the removal case with one worker slot and asynchronous callbacks.
+       Runs the removal case with one task slot and asynchronous callbacks.
      - The accepted sum returns 12. Each task is reported once with no unit failures.
    * - `miaow_simulation_unit_removal_with_queued_work_concurrent`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Runs the removal case with two worker slots and asynchronous callbacks.
+       Runs the removal case with two task slots and asynchronous callbacks.
      - The accepted sum returns 12. Each task is reported once with no unit failures.
    * - `miaow_simulation_unit_removal_with_queued_work_batch_synchronous`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Runs the removal case with one worker slot and batch-synchronous callbacks.
+       Runs the removal case with one task slot and batch-synchronous callbacks.
      - The accepted sum returns 12. One callback reports all five tasks with no unit failures.
    * - `miaow_simulation_unit_removal_with_queued_work_batch_synchronous_concurrent`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Runs the removal case with two worker slots and batch-synchronous callbacks.
+       Runs the removal case with two task slots and batch-synchronous callbacks.
      - The accepted sum returns 12. One callback reports all five tasks with no unit failures.
    * - `miaow_simulation_unit_replacement_after_failure`_
      - `simulation_unit_lifecycle.hpp`_
 
        Injects executor-construction failure, replaces the unit, and continues work.
-     - With one worker slot and asynchronous callbacks, dispatched and queued target tasks fail once with one unit-failure report; the replacement reuses the label with a new ID and fresh state, while the other unit retains its ID and state.
+     - With one task slot and asynchronous callbacks, dispatched and queued target tasks fail once with one unit-failure report; the replacement reuses the label with a new ID and fresh state, while the other unit retains its ID and state.
    * - `miaow_simulation_unit_replacement_after_failure_concurrent`_
      - `simulation_unit_lifecycle.hpp`_
 
        Injects executor-construction failure, replaces the unit, and continues work.
-     - With two worker slots and asynchronous callbacks, dispatched and queued target tasks fail once with one unit-failure report; the replacement reuses the label with a new ID and fresh state, while the other unit retains its ID and state.
+     - With two task slots and asynchronous callbacks, dispatched and queued target tasks fail once with one unit-failure report; the replacement reuses the label with a new ID and fresh state, while the other unit retains its ID and state.
    * - `miaow_simulation_unit_replacement_after_failure_batch_synchronous`_
      - `simulation_unit_lifecycle.hpp`_
 
        Injects executor-construction failure, replaces the unit, and continues work.
-     - With one worker slot, the first batch callback reports two failed tasks, one successful task, and one unit failure; the second reports three successful tasks and no unit failures.
+     - With one task slot, the first batch callback reports two failed tasks, one successful task, and one unit failure; the second reports three successful tasks and no unit failures.
    * - `miaow_simulation_unit_replacement_after_failure_batch_synchronous_concurrent`_
      - `simulation_unit_lifecycle.hpp`_
 
        Injects executor-construction failure, replaces the unit, and continues work.
-     - With two worker slots, the first batch callback reports two failed tasks, one successful task, and one unit failure; the second reports three successful tasks and no unit failures.
+     - With two task slots, the first batch callback reports two failed tasks, one successful task, and one unit failure; the second reports three successful tasks and no unit failures.
    * - `miaow_simulation_unit_task_dependencies`_
      - `simulation_unit_lifecycle.hpp`_
 
@@ -542,33 +542,33 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
    * - `miaow_simulation_unit_release_after_first_consumer`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Queues two consumers of the same output with one worker slot and asynchronous callbacks. The second depends on the first. The job schedules release with ``producer.release_after(first)``.
+       Queues two consumers of the same output with one task slot and asynchronous callbacks. The second depends on the first. The job schedules release with ``producer.release_after(first)``.
      - The first consumer returns 1. The second fails before dispatch with a dependency error reporting that the output was released. At finalization, ``job.output(producer)`` is null.
    * - `miaow_simulation_unit_executor_reports_receiver_down`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Queues two independent tasks on one simulation unit with one worker slot. The executor returns ``caf::sec::request_receiver_down`` for the first task.
+       Queues two independent tasks on one simulation unit with one task slot. The executor returns ``caf::sec::request_receiver_down`` for the first task.
      - The first task fails. The same unit executes the queued increment successfully.
    * - `miaow_subprocess_launch_failure`_
      - `simulation_unit_lifecycle.hpp`_
 
-       Submits a task to a missing worker executable, followed by work on an independent unit, with one worker slot.
-     - The first task records a launch failure. The independent task gets the worker slot and succeeds.
+       Submits a task to a missing worker executable, followed by work on an independent unit, with one task slot.
+     - The first task records a launch failure. The independent task gets the task slot and succeeds.
    * - `miaow_subprocess_startup_timeout`_
      - `simulation_unit_lifecycle.hpp`_ and `delayed_subprocess.sh`_
 
        Sets a one-second startup deadline and launches a child that sleeps for three seconds without registering.
-     - The first task reports a startup timeout and a termination request. An independent unit then uses the only worker slot successfully.
+     - The first task reports a startup timeout and a termination request. An independent unit then uses the only task slot successfully.
    * - `miaow_subprocess_shutdown_within_grace`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
        Reopens a locked file after the child completes its first task. The second task times out and the child completes cleanup within the shutdown grace period.
-     - The parent reacquires the lock while the child is alive. The child exits normally and writes its cleanup marker. The active and queued tasks fail once with one unit-failure report, the queued task never dispatches, new work on the failed unit is rejected, and the worker slot becomes available only after the child is reaped.
+     - The parent reacquires the lock while the child is alive. The child exits normally and writes its cleanup marker. The active and queued tasks fail once with one unit-failure report, the queued task never dispatches, new work on the failed unit is rejected, and the task slot becomes available only after the child is reaped.
    * - `miaow_subprocess_shutdown_grace_expired`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
        Reopens a locked file after the child completes its first task. The second task times out and cleanup exceeds the shutdown grace period.
-     - The parent reacquires the lock while the child is alive. PMIx terminates the child during cleanup. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the worker slot.
+     - The parent reacquires the lock while the child is alive. PMIx terminates the child during cleanup. The timeout remains the failure cause, the child is reaped, queued work never dispatches, and the independent unit can then use the task slot.
    * - `miaow_subprocess_shutdown_forced`_
      - `simulation_unit_lifecycle.hpp`_ and `subprocess_shutdown_worker.cpp`_
 
@@ -622,7 +622,7 @@ In the four dependency cases, task 5 fails. Tasks 6 and 7 fail without dispatch,
 .. _miaow_example_00_hello_feature_id_backslash: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_feature_id_backslash.json
 .. _miaow_example_00_hello_task_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_task_timeout.json
 .. _miaow_example_00_hello_job_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_job_timeout.json
-.. _miaow_example_00_hello_invalid_max_workers: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_invalid_max_workers.json
+.. _miaow_example_00_hello_invalid_max_active_tasks_per_job: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_invalid_max_active_tasks_per_job.json
 .. _miaow_example_00_hello_invalid_task_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_invalid_task_timeout.json
 .. _miaow_example_00_hello_invalid_job_timeout: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/hello_invalid_job_timeout.json
 .. _miaow_example_03_dynamic_bmi_missing_cpp_plugin: https://github.com/uofs-simlab/miaow-framework/blob/main/tests/cases/dynamic_missing_cpp_plugin.json

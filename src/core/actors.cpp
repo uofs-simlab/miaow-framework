@@ -284,7 +284,7 @@ void Job::unit_terminated(std::size_t unit_index, const caf::error& reason) {
     if (unit.active_task_index_) {
         unit.active_task_index_.reset();
         --active_task_count_;
-        return_worker_slot();
+        return_task_slot();
     }
     advance();
 }
@@ -384,15 +384,15 @@ void Job::complete_task(std::size_t unit_index, std::size_t task_index,
     unit.active_task_index_.reset();
     --active_task_count_;
     // Share the freed capacity before advance() can request another slot.
-    return_worker_slot();
+    return_task_slot();
     advance();
 }
 
 // Return one slot after a task stops or a grant goes unused.
-void Job::return_worker_slot() {
-    if (runtime_options_.max_total_workers().has_value()) {
+void Job::return_task_slot() {
+    if (runtime_options_.max_total_active_tasks().has_value()) {
         // job_actor -> orchestrator_actor: return one slot for this job
-        self_->mail(core::return_worker_slot_atom_v, job_id_).send(orchestrator_actor_);
+        self_->mail(core::return_task_slot_atom_v, job_id_).send(orchestrator_actor_);
     }
 }
 
@@ -404,8 +404,8 @@ void Job::dispatch_tasks() {
         }
         return;
     }
-    const std::size_t worker_limit = max_workers();
-    if (active_task_count_ >= worker_limit) {
+    const std::size_t task_limit = max_active_tasks();
+    if (active_task_count_ >= task_limit) {
         return;
     }
 
@@ -418,9 +418,9 @@ void Job::dispatch_tasks() {
         }
     }
 
-    // If there are pending tasks, available workers, and idle units,
+    // If there are pending tasks, available task slots, and idle units,
     // attempt to dispatch them
-    while (!pending_task_indices_.empty() && active_task_count_ < worker_limit &&
+    while (!pending_task_indices_.empty() && active_task_count_ < task_limit &&
            idle_unit_count > 0) {
         // Select the first ready task, allowing it to overtake blocked tasks
         auto pending = pending_task_indices_.begin();
@@ -455,11 +455,11 @@ void Job::dispatch_tasks() {
         }
 
         // Leave the task queued until the grant arrives and readiness is rechecked.
-        if (runtime_options_.max_total_workers().has_value() && !worker_slot_granted_) {
-            if (!worker_slot_requested_) {
-                worker_slot_requested_ = true;
+        if (runtime_options_.max_total_active_tasks().has_value() && !task_slot_granted_) {
+            if (!task_slot_requested_) {
+                task_slot_requested_ = true;
                 // job_actor -> orchestrator_actor: request one slot for a ready task
-                self_->mail(core::request_worker_slot_atom_v, job_id_)
+                self_->mail(core::request_task_slot_atom_v, job_id_)
                     .send(orchestrator_actor_);
             }
             return;
@@ -473,7 +473,7 @@ void Job::dispatch_tasks() {
         unit.active_task_index_ = task_index;
         pending_task_indices_.erase(pending);
         // Any shared reservation now belongs to the dispatched task.
-        worker_slot_granted_ = false;
+        task_slot_granted_ = false;
         ++active_task_count_;
         --idle_unit_count;
 
@@ -778,7 +778,8 @@ Job::Job(caf::event_based_actor* self, std::string run_directory, JobId job_id,
     job_id_ = job_id;
     runtime_options_ = std::move(runtime_options);
     // Standalone jobs and workflow children inherit the same runtime default.
-    max_workers_ = max_workers_.value_or(runtime_options_.max_workers());
+    max_active_tasks_ =
+        max_active_tasks_.value_or(runtime_options_.max_active_tasks_per_job());
     orchestrator_actor_ = std::move(orchestrator_actor);
     process_manager_ = std::move(process_manager);
     multiple_processes_ = multiple_processes;
@@ -829,15 +830,15 @@ caf::behavior Job::make_behavior() {
                 return response;
             },
             // Dispatch one ready task with the reserved slot or return it unused.
-            [this](core::grant_worker_slot_atom) {
-                worker_slot_requested_ = false;
-                worker_slot_granted_ = true;
+            [this](core::grant_task_slot_atom) {
+                task_slot_requested_ = false;
+                task_slot_granted_ = true;
                 if (!finishing_) {
                     dispatch_tasks();
                 }
                 // A timeout or unit failure may have invalidated the queued work.
-                if (std::exchange(worker_slot_granted_, false)) {
-                    return_worker_slot();
+                if (std::exchange(task_slot_granted_, false)) {
+                    return_task_slot();
                 }
             },
             [this](caf::put_atom, SimulationUnitId unit_id, ProcessRank rank) {
@@ -911,17 +912,17 @@ Orchestrator::Orchestrator(caf::event_based_actor* self, RuntimeOptions runtime_
       pending_jobs_(pending_jobs), pending_workflows_(pending_workflows) {}
 
 // Fill available capacity in request order.
-void Orchestrator::grant_worker_slots() {
-    const std::optional<std::size_t> worker_limit = runtime_options_.max_total_workers();
-    while (worker_limit && granted_worker_slots_ < *worker_limit &&
-           !worker_slot_requests_.empty()) {
-        ActiveJob& job = active_jobs_.at(worker_slot_requests_.front());
-        worker_slot_requests_.pop_front();
+void Orchestrator::grant_task_slots() {
+    const std::optional<std::size_t> task_limit = runtime_options_.max_total_active_tasks();
+    while (task_limit && granted_task_slots_ < *task_limit &&
+           !task_slot_requests_.empty()) {
+        ActiveJob& job = active_jobs_.at(task_slot_requests_.front());
+        task_slot_requests_.pop_front();
         // Charge the reservation before sending it so grants in transit count too.
-        ++granted_worker_slots_;
-        ++job.granted_worker_slots_;
-        // orchestrator_actor -> job_actor: one shared worker slot is reserved
-        caf::anon_mail(grant_worker_slot_atom_v).send(job.job_actor_);
+        ++granted_task_slots_;
+        ++job.granted_task_slots_;
+        // orchestrator_actor -> job_actor: one shared task slot is reserved
+        caf::anon_mail(grant_task_slot_atom_v).send(job.job_actor_);
     }
 }
 
@@ -929,10 +930,10 @@ void Orchestrator::grant_worker_slots() {
 void Orchestrator::forget_job(JobId job_id) {
     const auto job = active_jobs_.find(job_id);
     // A job can finish with a request still queued or a grant still in transit.
-    std::erase(worker_slot_requests_, job_id);
-    granted_worker_slots_ -= job->second.granted_worker_slots_;
+    std::erase(task_slot_requests_, job_id);
+    granted_task_slots_ -= job->second.granted_task_slots_;
     active_jobs_.erase(job);
-    grant_worker_slots();
+    grant_task_slots();
 }
 
 // Standalone jobs and workflow children use one launch and completion path. The
@@ -1073,20 +1074,20 @@ caf::behavior Orchestrator::make_behavior() {
                 return response;
             },
             // Queue requests from active jobs.
-            [this](request_worker_slot_atom, JobId job_id) {
+            [this](request_task_slot_atom, JobId job_id) {
                 if (active_jobs_.contains(job_id)) {
-                    worker_slot_requests_.push_back(job_id);
-                    grant_worker_slots();
+                    task_slot_requests_.push_back(job_id);
+                    grant_task_slots();
                 }
             },
             // Make returned capacity available to waiting jobs.
-            [this](return_worker_slot_atom, JobId job_id) {
+            [this](return_task_slot_atom, JobId job_id) {
                 const auto job = active_jobs_.find(job_id);
                 // Completion may already have reclaimed this job's remaining grants.
                 if (job != active_jobs_.end()) {
-                    --job->second.granted_worker_slots_;
-                    --granted_worker_slots_;
-                    grant_worker_slots();
+                    --job->second.granted_task_slots_;
+                    --granted_task_slots_;
+                    grant_task_slots();
                 }
             },
             // Runtime -> orchestrator_actor: stop workflows, jobs, and child registration

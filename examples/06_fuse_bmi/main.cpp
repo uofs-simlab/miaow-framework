@@ -8,7 +8,7 @@
  *       -DMIAOW_EXAMPLES=06_fuse_bmi -DMIAOW_FUSE_FETCH_DATA=ON
  *   cmake --build build --target miaow_fuse_bmi
  *   cd examples/06_fuse_bmi
- *   prterun -n 1 ./miaow_fuse_bmi --max_workers 6 --task_request_timeout 900 \
+ *   prterun -n 1 ./miaow_fuse_bmi --max_active_tasks_per_job 6 --task_request_timeout 900 \
  *       --job_request_timeout 14400
  *
  * CMake resolves the FUSE grid data, uses the tracked parameter sets, and

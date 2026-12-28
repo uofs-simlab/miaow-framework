@@ -1,6 +1,6 @@
 {
   "exit_code": 1,
-  "max_workers": 2,
+  "max_active_tasks_per_job": 2,
   "input": {
     "scenario": "replacement_after_failure"
   }

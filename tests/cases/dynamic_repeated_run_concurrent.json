@@ -1,5 +1,5 @@
 {
   "exit_code": 0,
-  "max_workers": 3,
+  "max_active_tasks_per_job": 3,
   "input": {"operation": "run"}
 }

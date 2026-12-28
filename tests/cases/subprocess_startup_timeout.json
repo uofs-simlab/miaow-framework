@@ -1,6 +1,6 @@
 {
   "exit_code": 1,
-  "max_workers": 1,
+  "max_active_tasks_per_job": 1,
   "subprocess_startup_timeout": 1,
   "input": {"scenario": "subprocess_startup_timeout"}
 }
