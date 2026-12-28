@@ -1,6 +1,6 @@
 {
   "exit_code": 1,
-  "max_workers": 1,
+  "max_active_tasks_per_job": 1,
   "input": {
     "scenario": "release_after_first_consumer",
     "task_generation_policy": "asynchronous"

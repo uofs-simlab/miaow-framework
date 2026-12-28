@@ -107,7 +107,7 @@ BOOST_AUTO_TEST_CASE(workflow) {
     const auto& arguments = boost::unit_test::framework::master_test_suite();
     const std::filesystem::path output_root{arguments.argv[1]};
     miaow::RuntimeOptions options{1};
-    options.set_max_total_workers(1);
+    options.set_max_total_active_tasks(1);
     options.output_root_ = output_root.string();
 
     miaow::TaskExecutorRegistry registry;

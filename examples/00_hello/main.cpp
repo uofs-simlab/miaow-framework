@@ -17,7 +17,7 @@ int main(int argc, char* argv[]) {
     try {
         // Default to two shared slots and let either job use both.
         miaow::RuntimeOptions runtime_options{2};
-        runtime_options.set_max_total_workers(2);
+        runtime_options.set_max_total_active_tasks(2);
         const nlohmann::json config =
             read_example_config(argc, argv, runtime_options,
                                 "data/configs/shared_workers.json");

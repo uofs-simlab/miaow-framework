@@ -59,7 +59,7 @@ class TwoJobsController final : public miaow::WorkflowController {
         std::uniform_int_distribution<std::int64_t> duration_ms{100, 500};
         for (const std::string label : {"A", "B"}) {
             miaow::Job job;
-            job.set_max_workers(1);
+            job.set_max_active_tasks(1);
             const miaow::UnitHandle unit = job.add_unit(label, executor_id_);
 
             // Dependencies preserve task order within each job while jobs interleave

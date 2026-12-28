@@ -4,7 +4,7 @@
 // Removal drains accepted operations, rejects new work, and preserves other unit IDs
 // Constructor failure reports active and queued tasks once and permits a new unit
 // Callback groups distinguish asynchronous delivery from complete batch delivery
-// JSON cases select the scenario, callback policy, and one or two worker slots
+// JSON cases select the scenario, callback policy, and one or two task slots
 // Controller output records lifecycle observations alongside task results
 #include <algorithm>
 #include <cerrno>

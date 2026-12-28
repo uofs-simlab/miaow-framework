@@ -77,12 +77,12 @@ CAF_ADD_ATOM(miaow_internal_module, miaow::core, kill_result_atom, "killres")
 // The manager reports termination after releasing the unit's resources.
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, unit_exit_atom, "unitexit")
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, process_exit_atom, "procexit")
-// Request one shared worker slot for the supplied job ID
-CAF_ADD_ATOM(miaow_internal_module, miaow::core, request_worker_slot_atom, "reqslot")
-// Grant one reserved worker slot
-CAF_ADD_ATOM(miaow_internal_module, miaow::core, grant_worker_slot_atom, "grantslot")
-// Return one shared worker slot for the supplied job ID
-CAF_ADD_ATOM(miaow_internal_module, miaow::core, return_worker_slot_atom, "retslot")
+// Request one shared task slot for the supplied job ID
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, request_task_slot_atom, "reqslot")
+// Grant one reserved task slot
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, grant_task_slot_atom, "grantslot")
+// Return one shared task slot for the supplied job ID
+CAF_ADD_ATOM(miaow_internal_module, miaow::core, return_task_slot_atom, "retslot")
 CAF_ADD_TYPE_ID(miaow_internal_module, (std::shared_ptr<miaow::core::WorkflowSubmission>))
 CAF_ADD_ATOM(miaow_internal_module, miaow::core, submit_child_atom, "subchild")
 // Unit-local execution and producer-owned task outputs.
@@ -223,7 +223,7 @@ class Orchestrator {
                         std::optional<WorkflowRequestId> application_request_id,
                         caf::typed_response_promise<WorkflowRecord> parent_result = {});
     void finish_workflow(caf::actor_id workflow_id, caf::expected<WorkflowRecord> result);
-    void grant_worker_slots();
+    void grant_task_slots();
     void forget_job(JobId job_id);
 
     caf::event_based_actor* self_;
@@ -244,7 +244,7 @@ class Orchestrator {
     struct ActiveJob {
         caf::actor job_actor_;
         // Reservations charged to this job, including grants in transit
-        std::size_t granted_worker_slots_{0};
+        std::size_t granted_task_slots_{0};
     };
     // Active job actors at every depth, including workflow children
     std::unordered_map<JobId, ActiveJob> active_jobs_;
@@ -258,10 +258,10 @@ class Orchestrator {
     std::unordered_map<caf::actor_id, ActiveWorkflow> active_workflows_;
 
     // One request per job at a time. Grant slots in request order.
-    std::deque<JobId> worker_slot_requests_;
+    std::deque<JobId> task_slot_requests_;
 
     // Total reservations charged to all active jobs
-    std::size_t granted_worker_slots_{0};
+    std::size_t granted_task_slots_{0};
 };
 
 } // namespace miaow::core

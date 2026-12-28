@@ -43,7 +43,7 @@ flowchart TB
         H --> HP["Prepare controller-added tasks"]
         HP --> A
 
-        A["Worker slot available?"]
+        A["Task slot available?"]
         A -->|Yes| AU["Idle unit available?"]
         AU -->|Yes| B["More queued tasks<br/>to inspect?"]
         B -->|Yes| C["Dependencies succeeded?"]
